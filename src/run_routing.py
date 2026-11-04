@@ -21,7 +21,7 @@ def parse_args():
     argument_parser.add_argument("--n-queries", required=True, type=int)
     argument_parser.add_argument(
         "--output-dir",
-        default=str(Path(__file__).resolve().parent / "llm_routing_poc_data"),
+        default=str(Path(__file__).resolve().parents[1] / "data" / "routing_poc"),
     )
     args = argument_parser.parse_args()
 
@@ -54,6 +54,24 @@ def load_cached_responses(responses_file):
             for line in response_stream:
                 if line.strip():
                     record = json.loads(line)
+                    records[(record["query_id"], record["model"])] = record
+    return records
+
+
+def load_cached_judgments(dataset_file):
+    records = {}
+    if dataset_file.exists():
+        with dataset_file.open("r", encoding="utf-8") as dataset_stream:
+            for line in dataset_stream:
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                metrics = record.get("judge_metrics", {})
+                if (
+                    all(metric in metrics for metric in dataset.METRIC_KEYS)
+                    and len(record.get("quality_vector", [])) == 6
+                    and "Y" in record
+                ):
                     records[(record["query_id"], record["model"])] = record
     return records
 
@@ -199,6 +217,8 @@ def main(args=None):
         )
 
     cached_responses = load_cached_responses(responses_file)
+    cached_judgments = load_cached_judgments(dataset_file)
+    print(f"Loaded {len(cached_judgments)} cached judgments.")
     learner = routing.StreamingRouter(
         horizon=args.n_queries,
         epsilon=routing.EPSILON,
@@ -208,7 +228,7 @@ def main(args=None):
     contexts = []
     outcomes = []
 
-    with dataset_file.open("w", encoding="utf-8") as judged_stream, responses_file.open(
+    with dataset_file.open("a", encoding="utf-8") as judged_stream, responses_file.open(
         "a", encoding="utf-8"
     ) as responses_stream:
         for query_id, row in queries.iterrows():
@@ -254,38 +274,43 @@ def main(args=None):
             prompt_vectors = []
             prompt_outcomes = []
             for response_record in prompt_responses:
-                scores = dataset.judge_response(
-                    query=prompt,
-                    response=response_record["response"],
-                )
-                quality_vector = dataset.make_quality_vector(scores)
-                satisfaction = dataset.compute_satisfaction(scores)
-                judged_record = {
-                    "query_id": int(query_id),
-                    "category": response_record["category"],
-                    "question": prompt,
-                    "model": response_record["model"],
-                    "response": response_record["response"],
-                    "judge_metrics": scores,
-                    "quality_vector": quality_vector,
-                    "Y": satisfaction,
-                    "usage": response_record["usage"],
-                }
-                judged_stream.write(json.dumps(judged_record) + "\n")
-                judged_stream.flush()
+                judgment_key = (int(query_id), response_record["model"])
+                cached_judgment = cached_judgments.get(judgment_key)
+                if (
+                    cached_judgment
+                    and cached_judgment.get("question") == prompt
+                    and cached_judgment.get("response") == response_record["response"]
+                ):
+                    judged_record = cached_judgment
+                else:
+                    scores = dataset.judge_response(
+                        query=prompt,
+                        response=response_record["response"],
+                    )
+                    judged_record = {
+                        "query_id": int(query_id),
+                        "category": response_record["category"],
+                        "question": prompt,
+                        "model": response_record["model"],
+                        "response": response_record["response"],
+                        "judge_metrics": scores,
+                        "quality_vector": dataset.make_quality_vector(scores),
+                        "Y": dataset.compute_satisfaction(scores),
+                        "usage": response_record["usage"],
+                    }
+                    judged_stream.write(json.dumps(judged_record) + "\n")
+                    judged_stream.flush()
+                    cached_judgments[judgment_key] = judged_record
+
                 all_judged_records.append(judged_record)
-                prompt_vectors.append(quality_vector)
-                prompt_outcomes.append(satisfaction)
+                prompt_vectors.append(judged_record["quality_vector"])
+                prompt_outcomes.append(judged_record["Y"])
 
             parser.extract_quality_vectors(
                 str(dataset_file),
                 str(quality_file),
             )
-            raw_contexts = read_latest_prompt_vectors(
-                quality_file,
-                int(query_id),
-                len(args.models),
-            )
+            raw_contexts = np.asarray(prompt_vectors, dtype=float)
             contexts.append(raw_contexts / np.sqrt(routing.D))
             outcomes.append(prompt_outcomes)
 

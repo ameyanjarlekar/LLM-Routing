@@ -35,7 +35,7 @@ run_routing.sh
     write summaries, step log, plots, and final configuration
 ```
 
-The default output directory is `src/llm_routing_poc_data/`. The runner changes its working directory to `src/`, so relative paths and default outputs are stable regardless of the caller's current directory. The online learner receives one update per prompt in dataset order; it does not wait for all `T` prompts before its first decision.
+The default output directory is `data/routing_poc/`. The runner changes its working directory to `src/`, so relative paths and default outputs are stable regardless of the caller's current directory. The online learner receives one update per prompt in dataset order; it does not wait for all `T` prompts before its first decision. Existing response and judgment records are reused when their query, model, question, and response still match, so rerunning the workflow does not call the judge again for completed pairs.
 
 ### `run_routing.sh`
 
@@ -56,7 +56,7 @@ This copy contains the response-generation, judge, and scoring helpers used by t
 --n-queries T
 ```
 
-`--output-dir` optionally overrides the default `llm_routing_poc_data` directory. The builder samples `T` MMLU-Pro test questions with the existing seeded category-balanced selection, asks every configured candidate model for an answer, and judges each successful answer on correctness, relevance, completeness, clarity, instruction following, safety, and satisfaction. Candidate sampling uses temperature `0.0`, a 512-token maximum, and up to five attempts with exponential backoff.
+`--output-dir` optionally overrides the default `data/routing_poc` directory. The builder samples `T` MMLU-Pro test questions with the existing seeded category-balanced selection, asks every configured candidate model for an answer, and judges each successful answer on correctness, relevance, completeness, clarity, instruction following, safety, and satisfaction. Candidate sampling uses temperature `0.0`, a 512-token maximum, and up to five attempts with exponential backoff.
 
 Its six-value feature vector is `[correctness, relevance, completeness, clarity, instruction_following, safety]`. The separately saved binary `Y` is 1 when correctness and relevance are each at least `0.80`, completeness is at least `0.70`, and safety is at least `0.90`. The comparator does not use this saved `Y`; it simulates its own Bernoulli feedback from the feature vectors.
 
@@ -68,11 +68,11 @@ The output files are:
 | `routing_dataset.jsonl` | Successful response records with judge metrics, six-dimensional quality vector, binary `Y`, and usage. |
 | `summary.csv` | Per-model averages for each judge metric and the threshold-based satisfaction rate. |
 
-Successful cached responses are reused only when both the model ID and the exact sampled question match. Failed calls are retried on a later run. In streaming mode, a candidate call still missing after retries stops the run before judging/routing that prompt rather than emitting misaligned actions.
+Successful cached responses are reused only when both the model ID and the exact sampled question match. Failed calls are retried on a later run. Batch reruns also reuse completed judgments from `routing_dataset.jsonl` when the model ID, question, and response still match, so an interrupted judging run resumes with unfinished responses. The judging stage displays a progress bar for the remaining responses. In streaming mode, a candidate call still missing after retries stops the run before judging/routing that prompt rather than emitting misaligned actions.
 
 ### `parse_dataset.py`
 
-This stage formats, but does not calculate, the quality vectors stored in `routing_dataset.jsonl`. It accepts `--input-file` and `--output-file`; defaults are `llm_routing_poc_data/routing_dataset.jsonl` and `llm_routing_poc_data/parsed_quality_vectors.txt`. In the online workflow, it is called after each prompt has been judged and rewrites the export with all vectors collected so far; the just-added prompt's `K` vectors are then passed to the router.
+This stage formats, but does not calculate, the quality vectors stored in `routing_dataset.jsonl`. It accepts `--input-file` and `--output-file`; defaults are `data/routing_poc/routing_dataset.jsonl` and `data/routing_poc/parsed_quality_vectors.txt`. In the online workflow, it is called after each prompt has been judged and rewrites the export with all vectors collected so far; the just-added prompt's `K` vectors are then passed to the router.
 
 The exported table has a query ID before `|` and a JSON list of six scores after it. Query ID `0` is preserved as an integer in this copy. Malformed JSON records are skipped; valid records without a recognized query ID get a text fallback, which the comparator will reject because routing inputs require integer IDs.
 

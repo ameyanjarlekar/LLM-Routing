@@ -1,0 +1,5 @@
+matplotlib
+numpy
+sentence-transformers
+torch
+tqdm

@@ -4,7 +4,8 @@ from pathlib import Path
 
 
 def extract_quality_vectors(
-    input_file: str, output_file: str = "llm_routing_poc_data/parsed_quality_vectors.txt"
+    input_file: str,
+    output_file: str = "data/routing_poc/parsed_quality_vectors.txt",
 ):
     input_path = Path(input_file)
     output_path = Path(output_file)
@@ -78,11 +79,11 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--input-file",
-        default="llm_routing_poc_data/routing_dataset.jsonl",
+        default="data/routing_poc/routing_dataset.jsonl",
     )
     parser.add_argument(
         "--output-file",
-        default="llm_routing_poc_data/parsed_quality_vectors.txt",
+        default="data/routing_poc/parsed_quality_vectors.txt",
     )
     args = parser.parse_args()
     extract_quality_vectors(args.input_file, args.output_file)

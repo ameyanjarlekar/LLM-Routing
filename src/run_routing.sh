@@ -56,7 +56,7 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-DATA_DIR="$SCRIPT_DIR/llm_routing_poc_data"
+DATA_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)/data/routing_poc"
 
 python run_routing.py \
     --models "$MODELS_CSV" \

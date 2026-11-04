@@ -62,7 +62,7 @@ import matplotlib.pyplot as plt
 # PATHS
 # ================================================================
 
-DATA_DIR = Path(__file__).resolve().parent / "llm_routing_poc_data"
+DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "routing_poc"
 
 QUALITY_FILE = DATA_DIR / "parsed_quality_vectors.txt"
 
@@ -117,39 +117,9 @@ DELTA = 0.05
 S = 1.0
 
 # ------------------------------------------------
-# Reference eta.
-#
-# At epsilon = 0.20:
-#
-#     eta = 0.50
-#
-# For other epsilon:
-#
-#     eta(epsilon)
-#       = 0.50 * epsilon / 0.20
-#
-# Hence:
-#
-#     epsilon = 0.20 -> eta = 0.500
-#     epsilon = 0.25 -> eta = 0.625
-#     epsilon = 0.30 -> eta = 0.750
-#     epsilon = 0.35 -> eta = 0.875
-#     epsilon = 0.40 -> eta = 1.000
-#
-# ------------------------------------------------
-
+# Reference values at T=100. Both parameters scale as 1/sqrt(T).
 ETA_REFERENCE = 0.5
-
-# ------------------------------------------------
-# Rho reference.
-# ------------------------------------------------
-
 RHO_REFERENCE = 0.15
-
-# ------------------------------------------------
-# Reference horizon for rho scaling.
-# ------------------------------------------------
-
 T_REFERENCE = 100
 
 # ------------------------------------------------
@@ -243,26 +213,15 @@ assert np.isclose(
 # ETA
 # ================================================================
 
-def compute_eta(
-    epsilon,
-):
+def compute_eta(T):
     """
-    Epsilon-dependent primal step size.
+    Primal step size scaled from eta=0.5 at T=100.
 
-    Reference point:
-
-        epsilon = 0.20
-        eta     = 0.50
-
-    Therefore:
-
-        eta(epsilon)
-            = 0.50 * epsilon / 0.20
+        eta(T) = 0.5 * sqrt(100 / T)
     """
-
-    return (
-        ETA_REFERENCE
-    )
+    if T <= 0:
+        raise ValueError("T must be greater than zero.")
+    return ETA_REFERENCE * math.sqrt(T_REFERENCE / float(T))
 
 
 # ================================================================
@@ -755,12 +714,7 @@ def compute_ucbs(
     The UCB itself is intentionally NOT clipped.
     """
 
-    alpha = (
-        ALPHA_SCALE
-        * compute_theoretical_alpha(
-            t
-        )
-    )
+    alpha_t = compute_alpha_t(t)
 
     ucbs = np.zeros(K)
 
@@ -802,11 +756,16 @@ def compute_ucbs(
 
         ucbs[a] = (
             mean
-            + alpha
+            + alpha_t
             * uncertainty
         )
 
     return ucbs
+
+
+def compute_alpha_t(t):
+    """Return the scaled confidence radius used at online step t."""
+    return ALPHA_SCALE * compute_theoretical_alpha(t)
 
 
 # ================================================================
@@ -819,7 +778,7 @@ class StreamingRouter:
     def __init__(self, horizon, epsilon=EPSILON):
         self.horizon = int(horizon)
         self.epsilon = float(epsilon)
-        self.eta = compute_eta(self.epsilon)
+        self.eta = compute_eta(self.horizon)
         self.rho = compute_rho(self.horizon)
         self.V = BETA * np.eye(D)
         self.b = np.zeros(D)
@@ -919,11 +878,11 @@ def run_online_trial(
     )
 
     # ------------------------------------------------------------
-    # Epsilon-dependent eta.
+    # Horizon-scaled eta.
     # ------------------------------------------------------------
 
     eta = compute_eta(
-        epsilon
+        T
     )
 
     # ------------------------------------------------------------
@@ -1358,6 +1317,32 @@ def summarize_replays(
     }
 
 
+def compare_replay_actions(
+    reference_results,
+    results,
+):
+    """Measure whether an epsilon sweep changes online decisions."""
+    if len(reference_results) != len(results):
+        raise ValueError("Cannot compare replay sets with different trial counts.")
+    changed = []
+    final_lambdas = []
+    mean_lambdas = []
+    for reference, current in zip(reference_results, results):
+        reference_actions = np.asarray(reference["selected_actions"])
+        current_actions = np.asarray(current["selected_actions"])
+        if reference_actions.shape != current_actions.shape:
+            raise ValueError("Cannot compare replays with different horizons.")
+        changed.append(float(np.mean(reference_actions != current_actions)))
+        lambda_history = np.asarray(current["lambda_history"])
+        final_lambdas.append(float(lambda_history[-1]))
+        mean_lambdas.append(float(np.mean(lambda_history)))
+    return {
+        "decision_change_vs_epsilon_020": float(np.mean(changed)),
+        "mean_final_lambda": float(np.mean(final_lambdas)),
+        "mean_lambda": float(np.mean(mean_lambdas)),
+    }
+
+
 # ================================================================
 # DEFAULT POC
 # ================================================================
@@ -1422,7 +1407,7 @@ def run_default_poc(
     print(
         "eta =",
         compute_eta(
-            EPSILON
+            T
         ),
     )
 
@@ -1606,6 +1591,7 @@ def run_epsilon_sweep(
     ]
 
     rows = []
+    reference_results = None
 
     print()
     print("=" * 80)
@@ -1616,9 +1602,7 @@ def run_epsilon_sweep(
         epsilon_values
     ):
 
-        eta = compute_eta(
-            epsilon
-        )
+        eta = compute_eta(X.shape[0])
 
         print(
             f"Running epsilon={epsilon:.2f} "
@@ -1636,6 +1620,8 @@ def run_epsilon_sweep(
         summary = summarize_replays(
             results
         )
+        if reference_results is None and np.isclose(epsilon, EPSILON):
+            reference_results = results
 
         row = {
             "epsilon":
@@ -1672,6 +1658,21 @@ def run_epsilon_sweep(
                     "constraint_probability"
                 ],
         }
+        if reference_results is None:
+            row.update(
+                {
+                    "decision_change_vs_epsilon_020": np.nan,
+                    "mean_final_lambda": np.nan,
+                    "mean_lambda": np.nan,
+                }
+            )
+        else:
+            row.update(
+                compare_replay_actions(
+                    reference_results,
+                    results,
+                )
+            )
 
         # --------------------------------------------------------
         # Model selection proportions.
@@ -2351,7 +2352,7 @@ def main(args=None):
             ETA_REFERENCE,
 
         "eta_rule":
-            "eta(epsilon) = ETA_REFERENCE * epsilon / EPSILON",
+            "eta(T) = ETA_REFERENCE * sqrt(T_REFERENCE / T)",
 
         "rho_reference":
             RHO_REFERENCE,

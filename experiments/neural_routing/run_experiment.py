@@ -1,0 +1,1223 @@
+#!/usr/bin/env python3
+"""Compare routing with judged quality vectors against neural predictions."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+import sys
+from pathlib import Path
+from typing import Any
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+try:
+    import torch
+    from sentence_transformers import SentenceTransformer
+    from torch import nn
+    from torch.utils.data import DataLoader, TensorDataset
+except ModuleNotFoundError:
+    torch = None
+    SentenceTransformer = None
+    nn = None
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+DEFAULT_DATASET = ROOT / "data" / "routing_poc" / "big_dataset" / "routing_dataset.jsonl"
+DEFAULT_OUTPUT = SRC / "neural_routing_experiment" / "results"
+METRICS = [
+    "correctness",
+    "relevance",
+    "completeness",
+    "clarity",
+    "instruction_following",
+    "safety",
+    "satisfaction",
+]
+QUALITY_DIMENSIONS = 6
+THETA_SCALE = 5.0
+
+# These are intentionally explicit estimates because the repository has no
+# authoritative 11-model compute table. Edit with measured values if available.
+ESTIMATED_COMPUTE = {
+    "beam-1.0": 1.0,
+    "deepseek-v4-flash": 70.0,
+    "deepseek-v4.1-flash": 70.0,
+    "gemma-4-31b-it": 31.0,
+    "glm-5.3": 500.0,
+    "nemotron-3-super-120b-a12b": 120.0,
+    "ornith-1.0-35b": 35.0,
+    "qwen3-coder-next": 80.0,
+    "qwen3.6-35b-a3b": 35.0,
+    "qwen3.8-27b": 27.0,
+    "qwen3.8-flash": 27.0,
+}
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--encoder", default="all-MiniLM-L6-v2")
+    parser.add_argument("--seed", type=int, default=20241103)
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--learning-rate", type=float, default=1e-3)
+    parser.add_argument("--hidden-size", type=int, default=256)
+    parser.add_argument("--hidden-size-2", type=int, default=128)
+    parser.add_argument("--dropout", type=float, default=0.15)
+    parser.add_argument("--cv-folds", type=int, default=5)
+    parser.add_argument(
+        "--train-model",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Train the neural predictor; use --no-train-model to reuse cached predictions.",
+    )
+    parser.add_argument(
+        "--predictions",
+        type=Path,
+        default=None,
+        help="Cached prediction file used with --no-train-model.",
+    )
+    parser.add_argument("--alpha-scale", type=float, default=None)
+    parser.add_argument("--eta-reference", type=float, default=None)
+    parser.add_argument("--rho-reference", type=float, default=None)
+    return parser.parse_args()
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    if torch is not None:
+        torch.manual_seed(seed)
+
+
+def load_records(path: Path) -> list[dict[str, Any]]:
+    records = []
+    with path.open(encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            if not isinstance(record, dict):
+                raise ValueError(f"Line {line_number} is not an object.")
+            if record.get("judge_metrics") is None:
+                continue
+            if any(metric not in record["judge_metrics"] for metric in METRICS):
+                raise ValueError(f"Line {line_number} has incomplete judge_metrics.")
+            if len(record.get("quality_vector", [])) != QUALITY_DIMENSIONS:
+                raise ValueError(f"Line {line_number} has an invalid quality_vector.")
+            records.append(record)
+    if not records:
+        raise ValueError("No complete judged records found.")
+    return records
+
+
+def validate_dataset(records: list[dict[str, Any]]) -> tuple[list[str], list[int]]:
+    models = sorted({record["model"] for record in records})
+    prompt_ids = sorted({int(record["query_id"]) for record in records})
+    expected = len(models)
+    counts = {prompt_id: 0 for prompt_id in prompt_ids}
+    for record in records:
+        counts[int(record["query_id"])] += 1
+    bad = {prompt_id: count for prompt_id, count in counts.items() if count != expected}
+    if bad:
+        raise ValueError(f"Prompts do not all have {expected} models: {bad}")
+    missing_costs = [model for model in models if model not in ESTIMATED_COMPUTE]
+    if missing_costs:
+        raise ValueError(f"Missing estimated compute values for: {missing_costs}")
+    return models, prompt_ids
+
+
+def split_prompt_ids(
+    prompt_ids: list[int], seed: int
+) -> tuple[list[int], list[int]]:
+    shuffled = np.asarray(prompt_ids, dtype=int).copy()
+    np.random.default_rng(seed).shuffle(shuffled)
+    midpoint = len(shuffled) // 2
+    return sorted(shuffled[:midpoint].tolist()), sorted(shuffled[midpoint:].tolist())
+
+
+def make_features(
+    records: list[dict[str, Any]],
+    embeddings: np.ndarray,
+    models: list[str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    model_index = {model: index for index, model in enumerate(models)}
+    features = []
+    targets = []
+    query_ids = []
+    model_indices = []
+    outcomes = []
+    for index, record in enumerate(records):
+        one_hot = np.zeros(len(models), dtype=np.float32)
+        model_id = model_index[record["model"]]
+        one_hot[model_id] = 1.0
+        features.append(np.concatenate([embeddings[index], one_hot]))
+        targets.append([record["judge_metrics"][metric] for metric in METRICS])
+        query_ids.append(int(record["query_id"]))
+        model_indices.append(model_id)
+        outcomes.append(int(record["Y"]))
+    return (
+        np.asarray(features, dtype=np.float32),
+        np.asarray(targets, dtype=np.float32),
+        np.asarray(query_ids, dtype=int),
+        np.asarray(model_indices, dtype=int),
+        np.asarray(outcomes, dtype=int),
+    )
+
+
+if nn is not None:
+
+    class QualityPredictor(nn.Module):
+        def __init__(
+            self,
+            input_size: int,
+            hidden_size: int,
+            hidden_size_2: int,
+            output_size: int,
+            dropout: float,
+        ):
+            super().__init__()
+            self.network = nn.Sequential(
+                nn.Linear(input_size, hidden_size),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_size, hidden_size_2),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_size_2, output_size),
+                nn.Sigmoid(),
+            )
+
+        def forward(self, features):
+            return self.network(features)
+
+else:
+
+    class QualityPredictor:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError(
+                "Training requires torch and sentence-transformers. "
+                "Use --no-train-model with cached predictions instead."
+            )
+
+
+def train_model(
+    features: np.ndarray,
+    targets: np.ndarray,
+    train_indices: np.ndarray,
+    validation_indices: np.ndarray,
+    args: argparse.Namespace,
+    epochs: int | None = None,
+) -> tuple[QualityPredictor, list[dict[str, float]]]:
+    torch.set_num_threads(1)
+    model = QualityPredictor(
+        features.shape[1],
+        args.hidden_size,
+        args.hidden_size_2,
+        len(METRICS),
+        args.dropout,
+    )
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
+    loss_fn = nn.MSELoss()
+    train_set = TensorDataset(
+        torch.from_numpy(features[train_indices]),
+        torch.from_numpy(targets[train_indices]),
+    )
+    loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True)
+    all_features = torch.from_numpy(features)
+    all_targets = torch.from_numpy(targets)
+    history = []
+    for epoch in range(1, (epochs or args.epochs) + 1):
+        model.train()
+        train_losses = []
+        for batch_features, batch_targets in loader:
+            optimizer.zero_grad()
+            loss = loss_fn(model(batch_features), batch_targets)
+            loss.backward()
+            optimizer.step()
+            train_losses.append(float(loss.detach()))
+        model.eval()
+        with torch.no_grad():
+            validation_loss = float(
+                loss_fn(model(all_features[validation_indices]), all_targets[validation_indices])
+            )
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": float(np.mean(train_losses)),
+                "validation_loss": validation_loss,
+            }
+        )
+    return model, history
+
+
+def write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def route(
+    contexts: np.ndarray,
+    actual_outcomes: np.ndarray,
+    query_ids: list[int],
+    models: list[str],
+    compute_values: np.ndarray,
+    router_module: Any,
+    epsilon: float = 0.20,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    router_module.MODELS = models
+    router_module.K = len(models)
+    router_module.D = QUALITY_DIMENSIONS
+    router_module.COSTS = compute_values / np.max(compute_values)
+    learner = router_module.StreamingRouter(
+        horizon=len(query_ids), epsilon=epsilon
+    )
+    rows = []
+    for step, query_id in enumerate(query_ids):
+        result = learner.step(contexts[step], actual_outcomes[step])
+        selected = result["selected_action"]
+        rows.append(
+            {
+                "step": step + 1,
+                "query_id": query_id,
+                "selected_model": models[selected],
+                "selected_action": selected,
+                "observed_satisfaction": int(actual_outcomes[step, selected]),
+                "cost": result["cost"],
+                "lambda": result["lambda"],
+            }
+        )
+        for dimension, value in enumerate(result["theta_hat"]):
+            rows[-1][f"theta_hat_{dimension}"] = float(value)
+        for action, value in enumerate(result["ucbs"]):
+            rows[-1][f"ucb_{models[action]}"] = float(value)
+        for dimension, value in enumerate(contexts[step, selected]):
+            rows[-1][f"selected_x_{dimension}"] = float(value)
+    return learner.summarize(), rows
+
+
+def oracle_actions(
+    outcomes: np.ndarray, costs: np.ndarray
+) -> np.ndarray:
+    """Choose the cheapest action among the highest-satisfaction actions."""
+    actions = []
+    for prompt_outcomes in outcomes:
+        best_satisfaction = np.max(prompt_outcomes)
+        candidates = np.flatnonzero(prompt_outcomes == best_satisfaction)
+        actions.append(int(candidates[np.argmin(costs[candidates])]))
+    return np.asarray(actions, dtype=int)
+
+
+def calculate_regret(
+    rows: list[dict[str, Any]],
+    outcomes: np.ndarray,
+    costs: np.ndarray,
+    epsilon: float,
+) -> dict[str, float]:
+    selected = np.asarray([row["selected_action"] for row in rows], dtype=int)
+    steps = np.arange(len(rows))
+    oracle = oracle_actions(outcomes, costs)
+    selected_satisfaction = outcomes[steps, selected]
+    oracle_satisfaction = outcomes[steps, oracle]
+    selected_cost = costs[selected]
+    oracle_cost = costs[oracle]
+    return {
+        "realized_epsilon": float(1.0 - np.mean(selected_satisfaction)),
+        "realized_delta": float(
+            np.mean(np.maximum(0.0, (1.0 - epsilon) - selected_satisfaction))
+        ),
+        "oracle_satisfaction": float(np.mean(oracle_satisfaction)),
+        "satisfaction_regret": float(
+            np.sum(oracle_satisfaction - selected_satisfaction)
+        ),
+        "mean_satisfaction_regret": float(
+            np.mean(oracle_satisfaction - selected_satisfaction)
+        ),
+        "cost_regret": float(np.sum(selected_cost - oracle_cost)),
+        "mean_cost_regret": float(np.mean(selected_cost - oracle_cost)),
+        "oracle_action_match_rate": float(np.mean(selected == oracle)),
+    }
+
+
+def run_epsilon_comparison(
+    true_contexts: np.ndarray,
+    predicted_contexts: np.ndarray,
+    outcomes: np.ndarray,
+    query_ids: list[int],
+    models: list[str],
+    compute_values: np.ndarray,
+    router_module: Any,
+    epsilon_values: list[float],
+) -> list[dict[str, Any]]:
+    rows = []
+    normalized_costs = compute_values / np.max(compute_values)
+    for epsilon in epsilon_values:
+        true_summary, true_steps = route(
+            true_contexts,
+            outcomes,
+            query_ids,
+            models,
+            compute_values,
+            router_module,
+            epsilon=epsilon,
+        )
+        predicted_summary, predicted_steps = route(
+            predicted_contexts,
+            outcomes,
+            query_ids,
+            models,
+            compute_values,
+            router_module,
+            epsilon=epsilon,
+        )
+        true_metrics = calculate_regret(
+            true_steps, outcomes, normalized_costs, epsilon
+        )
+        predicted_metrics = calculate_regret(
+            predicted_steps, outcomes, normalized_costs, epsilon
+        )
+        for case_name, summary, metrics in [
+            ("true_judged", true_summary, true_metrics),
+            ("neural_predicted", predicted_summary, predicted_metrics),
+        ]:
+            row = {
+                "epsilon": epsilon,
+                "required_satisfaction": 1.0 - epsilon,
+                "case": case_name,
+                "avg_satisfaction": summary["avg_satisfaction"],
+                "realized_epsilon": 1.0 - summary["avg_satisfaction"],
+                "realized_delta": max(
+                    0.0, (1.0 - epsilon) - summary["avg_satisfaction"]
+                ),
+                "avg_cost": summary["avg_cost"],
+                "constraint_satisfied": summary["constraint_satisfied"],
+                "constraint_gap": max(
+                    0.0, (1.0 - epsilon) - summary["avg_satisfaction"]
+                ),
+                **metrics,
+            }
+            rows.append(row)
+
+        true_row = rows[-2]
+        predicted_row = rows[-1]
+        rows.append(
+            {
+                "epsilon": epsilon,
+                "required_satisfaction": 1.0 - epsilon,
+                "case": "neural_minus_true",
+                "avg_satisfaction": predicted_row["avg_satisfaction"]
+                - true_row["avg_satisfaction"],
+                "realized_epsilon": predicted_row["realized_epsilon"]
+                - true_row["realized_epsilon"],
+                "realized_delta": predicted_row["realized_delta"]
+                - true_row["realized_delta"],
+                "avg_cost": predicted_row["avg_cost"] - true_row["avg_cost"],
+                "constraint_satisfied": None,
+                "constraint_gap": predicted_row["constraint_gap"]
+                - true_row["constraint_gap"],
+                "satisfaction_regret": predicted_row["satisfaction_regret"]
+                - true_row["satisfaction_regret"],
+                "mean_satisfaction_regret": predicted_row[
+                    "mean_satisfaction_regret"
+                ]
+                - true_row["mean_satisfaction_regret"],
+                "cost_regret": predicted_row["cost_regret"]
+                - true_row["cost_regret"],
+                "mean_cost_regret": predicted_row["mean_cost_regret"]
+                - true_row["mean_cost_regret"],
+                "oracle_satisfaction": None,
+                "oracle_action_match_rate": predicted_row[
+                    "oracle_action_match_rate"
+                ]
+                - true_row["oracle_action_match_rate"],
+            }
+        )
+    return rows
+
+
+def plot_epsilon_comparison(rows: list[dict[str, Any]], output_dir: Path) -> None:
+    frame = [row for row in rows if float(row["epsilon"]) >= 0.20]
+    metrics = [
+        ("avg_satisfaction", "Satisfaction"),
+        ("satisfaction_regret", "Cumulative satisfaction regret"),
+        ("realized_delta", "Realized delta"),
+        ("avg_cost", "Average normalized cost"),
+    ]
+    for metric, label in metrics:
+        plt.figure(figsize=(8, 5))
+        for case in ("true_judged", "neural_predicted"):
+            subset = [row for row in frame if row["case"] == case]
+            plt.plot(
+                [row["epsilon"] for row in subset],
+                [row[metric] for row in subset],
+                marker="o",
+                label=case.replace("_", " "),
+            )
+        plt.xlabel("Target epsilon")
+        plt.ylabel(label)
+        plt.title(f"{label} vs epsilon")
+        plt.legend()
+        plt.tight_layout()
+        plt.savefig(output_dir / f"{metric}_vs_epsilon.png", dpi=160)
+        plt.close()
+
+
+def write_poc_compatible_case(
+    contexts: np.ndarray,
+    outcomes: np.ndarray,
+    query_ids: list[int],
+    models: list[str],
+    compute_values: np.ndarray,
+    router_module: Any,
+    output_dir: Path,
+    epsilon: float,
+    context_source: str,
+    n_trials: int = 100,
+) -> None:
+    """Write the same standard artifacts as src/poc_results_1000."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    router_module.MODELS = models
+    router_module.K = len(models)
+    router_module.D = QUALITY_DIMENSIONS
+    router_module.COMPUTE_VALUES = compute_values
+    router_module.COSTS = compute_values / np.max(compute_values)
+    router_module.OUTPUT_DIR = output_dir
+    router_module.N_TRIALS = n_trials
+
+    learner = router_module.StreamingRouter(
+        horizon=len(query_ids), epsilon=epsilon
+    )
+    streaming_rows = []
+    for step, query_id in enumerate(query_ids):
+        result = learner.step(contexts[step], outcomes[step])
+        selected = result["selected_action"]
+        row = {
+            "step": step + 1,
+            "query_id": query_id,
+            "selected_action": selected,
+            "selected_model": models[selected],
+            "observed_satisfaction": result["observed_y"],
+            "selected_model_compute": float(compute_values[selected]),
+            "normalized_cost": result["cost"],
+            "lambda": result["lambda"],
+        }
+        for action, model in enumerate(models):
+            row[f"ucb_{model}"] = float(result["ucbs"][action])
+        streaming_rows.append(row)
+
+    summary = learner.summarize()
+    default_row = {
+        "trial": 0,
+        "avg_satisfaction": summary["avg_satisfaction"],
+        "avg_cost": summary["avg_cost"],
+        "required_satisfaction": 1.0 - epsilon,
+        "constraint_satisfied": summary["constraint_satisfied"],
+    }
+    for action, model in enumerate(models):
+        default_row[f"usage_{model}"] = summary["usage_frequency"][action]
+    write_rows(output_dir / "poc_default_trials.csv", [default_row])
+    write_rows(output_dir / "poc_streaming_steps.csv", streaming_rows)
+
+    epsilon_df = router_module.run_epsilon_sweep(
+        X=contexts,
+        Y=outcomes,
+    )
+    router_module.plot_main_poc_figures(
+        epsilon_df[
+            epsilon_df["epsilon"].to_numpy(dtype=float) >= 0.20
+        ]
+    )
+    epsilon_df.to_csv(output_dir / "poc_epsilon_sweep.csv", index=False)
+    with (output_dir / "poc_config.json").open("w", encoding="utf-8") as stream:
+        json.dump(
+            {
+                "models": models,
+                "compute_values": compute_values.tolist(),
+                "costs": (compute_values / np.max(compute_values)).tolist(),
+                "D": QUALITY_DIMENSIONS,
+                "epsilon": epsilon,
+                "delta": router_module.DELTA,
+                "epsilon_sweep": [0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40],
+                "T": len(query_ids),
+                "N_TRIALS": n_trials,
+                "eta_reference": router_module.ETA_REFERENCE,
+                "eta_rule": (
+                    "eta(T) = ETA_REFERENCE * sqrt(T_REFERENCE / T)"
+                ),
+                "rho_reference": router_module.RHO_REFERENCE,
+                "T_reference": router_module.T_REFERENCE,
+                "alpha_scale": router_module.ALPHA_SCALE,
+                "alpha_formula": (
+                    "ALPHA_SCALE * compute_theoretical_alpha(t)"
+                ),
+                "beta": router_module.BETA,
+                "zeta": router_module.ZETA,
+                "gamma": None,
+                "gamma_note": (
+                    "Not used by the judged-data router; gamma=0.02 only "
+                    "belongs to the synthetic theta_star generator."
+                ),
+                "satisfaction_feedback": (
+                    "shared Y ~ Bernoulli(sigmoid(theta_star.T @ true_x))"
+                ),
+                "theta_star": (
+                    router_module.THETA_STAR * THETA_SCALE
+                ).tolist(),
+                "theta_scale": THETA_SCALE,
+                "outcome_seed": None,
+                "context_source": context_source,
+                "context_normalization": "x = raw_quality_vector / sqrt(D)",
+                "fallback": False,
+                "main_figures": [
+                    "poc_cost_vs_epsilon.png",
+                    "poc_satisfaction_vs_epsilon.png",
+                    "poc_model_selection_vs_epsilon.png",
+                ],
+            },
+            stream,
+            indent=2,
+        )
+
+
+def load_csv_rows(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as stream:
+        return list(csv.DictReader(stream))
+
+
+def write_merged_poc_comparison(
+    actual_dir: Path,
+    predicted_dir: Path,
+    output_dir: Path,
+    models: list[str],
+) -> None:
+    """Overlay the standard POC plots for both context sources."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    actual = [
+        row
+        for row in load_csv_rows(actual_dir / "poc_epsilon_sweep.csv")
+        if float(row["epsilon"]) >= 0.20
+    ]
+    predicted = [
+        row
+        for row in load_csv_rows(predicted_dir / "poc_epsilon_sweep.csv")
+        if float(row["epsilon"]) >= 0.20
+    ]
+    merged = []
+    for case, rows in (("actual_judged", actual), ("neural_predicted", predicted)):
+        for row in rows:
+            merged.append({"case": case, **row})
+    write_rows(output_dir / "merged_poc_epsilon_sweep.csv", merged)
+
+    def values(rows: list[dict[str, str]], key: str) -> tuple[list[float], list[float]]:
+        return (
+            [float(row["epsilon"]) for row in rows],
+            [float(row[key]) for row in rows],
+        )
+
+    for metric, ylabel, filename in [
+        ("mean_cost", "Average cost", "merged_poc_cost_vs_epsilon.png"),
+        ("mean_satisfaction", "Satisfaction", "merged_poc_satisfaction_vs_epsilon.png"),
+    ]:
+        plt.figure(figsize=(8, 5))
+        for label, rows in (("Actual judged x", actual), ("Neural predicted x", predicted)):
+            x, y = values(rows, metric)
+            plt.plot(x, y, marker="o", linewidth=2, label=label)
+        if metric == "mean_satisfaction":
+            x, y = values(actual, "required_satisfaction")
+            plt.plot(x, y, "k--", linewidth=1.5, label="Required 1-epsilon")
+            plt.ylim(0, 1.05)
+        plt.xlabel("Epsilon")
+        plt.ylabel(ylabel)
+        plt.title(f"{ylabel} comparison")
+        plt.xticks([float(row["epsilon"]) for row in actual])
+        plt.grid(alpha=0.25)
+        plt.legend()
+        plt.tight_layout()
+        plt.savefig(output_dir / filename, dpi=300, bbox_inches="tight")
+        plt.close()
+
+    fig, axes = plt.subplots(1, 2, figsize=(18, 7), sharey=True)
+    x = np.arange(len(actual))
+    for axis, title, rows in zip(
+        axes,
+        ("Actual judged x", "Neural predicted x"),
+        (actual, predicted),
+    ):
+        bottom = np.zeros(len(rows))
+        for model in models:
+            column = f"usage_{model}"
+            values_array = np.asarray([float(row[column]) for row in rows]) * 100
+            axis.bar(x, values_array, bottom=bottom, label=model, width=0.65)
+            bottom += values_array
+        axis.set_title(title)
+        axis.set_xlabel("Epsilon")
+        axis.set_xticks(x)
+        axis.set_xticklabels([f"{float(row['epsilon']):.2f}" for row in rows])
+        axis.set_ylim(0, 100)
+        axis.grid(axis="y", alpha=0.25)
+    axes[0].set_ylabel("Model selection proportion (%)")
+    axes[1].legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=2)
+    fig.suptitle("Model selection comparison")
+    fig.tight_layout()
+    fig.savefig(
+        output_dir / "merged_poc_model_selection_vs_epsilon.png",
+        dpi=300,
+        bbox_inches="tight",
+    )
+    plt.close(fig)
+
+    actual_default = load_csv_rows(actual_dir / "poc_default_trials.csv")[0]
+    predicted_default = load_csv_rows(predicted_dir / "poc_default_trials.csv")[0]
+    write_rows(
+        output_dir / "merged_poc_default_trials.csv",
+        [
+            {"case": "actual_judged", **actual_default},
+            {"case": "neural_predicted", **predicted_default},
+        ],
+    )
+
+
+def plot_training(history: list[dict[str, Any]], output: Path) -> None:
+    frame = np.asarray(
+        [[row["epoch"], row["train_loss"], row["validation_loss"]] for row in history]
+    )
+    plt.figure(figsize=(8, 5))
+    plt.plot(frame[:, 0], frame[:, 1], label="train MSE")
+    plt.plot(frame[:, 0], frame[:, 2], label="validation MSE")
+    plt.xlabel("Epoch")
+    plt.ylabel("MSE")
+    plt.title("Neural judge-vector training performance")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(output, dpi=160)
+    plt.close()
+
+
+def plot_comparison(
+    true_rows: list[dict[str, Any]],
+    predicted_rows: list[dict[str, Any]],
+    output: Path,
+) -> None:
+    true_cumulative = np.cumsum([row["observed_satisfaction"] for row in true_rows])
+    predicted_cumulative = np.cumsum(
+        [row["observed_satisfaction"] for row in predicted_rows]
+    )
+    plt.figure(figsize=(9, 5))
+    plt.plot(true_cumulative / np.arange(1, len(true_rows) + 1), label="true judged vector")
+    plt.plot(
+        predicted_cumulative / np.arange(1, len(predicted_rows) + 1),
+        label="neural predicted vector",
+    )
+    plt.xlabel("Test prompt")
+    plt.ylabel("Cumulative satisfaction")
+    plt.title("Routing comparison on held-out prompts")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(output, dpi=160)
+    plt.close()
+
+
+def generate_sigmoid_outcomes(
+    true_contexts: np.ndarray,
+    theta_star: np.ndarray,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generate shared Bernoulli feedback from sigmoid(theta_star.T @ x)."""
+    theta = np.asarray(theta_star, dtype=np.float64)
+    if theta.shape != (QUALITY_DIMENSIONS,):
+        raise ValueError(f"Expected theta_star shape {(QUALITY_DIMENSIONS,)}, got {theta.shape}.")
+    theta = theta * THETA_SCALE
+    logits = np.einsum("tkd,d->tk", true_contexts, theta)
+    probabilities = 1.0 / (1.0 + np.exp(-logits))
+    uniforms = np.random.default_rng(seed).random(probabilities.shape)
+    return (uniforms < probabilities).astype(int), probabilities.astype(np.float32)
+
+
+def run_cached_routing(
+    args: argparse.Namespace,
+    records: list[dict[str, Any]],
+    models: list[str],
+    prompt_ids: list[int],
+    train_prompts: list[int],
+    test_prompts: list[int],
+) -> None:
+    """Run routing using a previously saved test prediction array."""
+    prediction_path = args.predictions or args.output_dir / "test_predictions.npy"
+    if not prediction_path.exists():
+        raise FileNotFoundError(
+            f"Cached predictions not found at {prediction_path}. "
+            "Run once with --train-model or pass --predictions."
+        )
+    cached_predictions = np.asarray(np.load(prediction_path), dtype=np.float32)
+    test_records = [
+        record for record in records if int(record["query_id"]) in set(test_prompts)
+    ]
+    if cached_predictions.shape != (len(test_records), len(METRICS)):
+        raise ValueError(
+            f"Expected cached predictions with shape "
+            f"({len(test_records)}, {len(METRICS)}), got "
+            f"{cached_predictions.shape}."
+        )
+
+    model_index = {model: index for index, model in enumerate(models)}
+    grouped: dict[int, list[tuple[int, dict[str, Any], np.ndarray]]] = {}
+    test_position = 0
+    for record in records:
+        query_id = int(record["query_id"])
+        if query_id not in set(test_prompts):
+            continue
+        one_hot = np.zeros(len(models), dtype=np.float32)
+        one_hot[model_index[record["model"]]] = 1.0
+        grouped.setdefault(query_id, []).append(
+            (
+                model_index[record["model"]],
+                record,
+                cached_predictions[test_position],
+            )
+        )
+        test_position += 1
+
+    test_order = sorted(test_prompts)
+    true_contexts = []
+    predicted_contexts = []
+    for query_id in test_order:
+        rows = sorted(grouped[query_id], key=lambda item: item[0])
+        true_contexts.append(
+            np.asarray([row[1]["quality_vector"] for row in rows], dtype=np.float32)
+        )
+        predicted_contexts.append(
+            np.asarray([row[2][:QUALITY_DIMENSIONS] for row in rows], dtype=np.float32)
+        )
+
+    true_contexts_array = np.asarray(true_contexts, dtype=np.float32)
+    predicted_contexts_array = np.asarray(predicted_contexts, dtype=np.float32)
+    sys.path.insert(0, str(SRC))
+    import compare_llms as router_module
+    actual_outcomes_array, outcome_probabilities = generate_sigmoid_outcomes(
+        true_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        router_module.THETA_STAR * THETA_SCALE,
+        args.seed + 70000,
+    )
+
+    compute_values = np.asarray([ESTIMATED_COMPUTE[model] for model in models])
+    true_summary, true_rows = route(
+        true_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+    )
+    predicted_summary, predicted_rows = route(
+        predicted_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+    )
+    write_rows(args.output_dir / "routing_true_judged_steps.csv", true_rows)
+    write_rows(args.output_dir / "routing_neural_predicted_steps.csv", predicted_rows)
+    plot_comparison(
+        true_rows, predicted_rows, args.output_dir / "routing_satisfaction_comparison.png"
+    )
+    write_poc_compatible_case(
+        true_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+        args.output_dir / "actual_judged" / "poc_results_1000",
+        epsilon=0.20,
+        context_source="actual judge quality_vector",
+    )
+    write_poc_compatible_case(
+        predicted_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+        args.output_dir / "neural_predicted" / "poc_results_1000",
+        epsilon=0.20,
+        context_source="cached neural predicted quality_vector",
+    )
+    write_merged_poc_comparison(
+        args.output_dir / "actual_judged" / "poc_results_1000",
+        args.output_dir / "neural_predicted" / "poc_results_1000",
+        args.output_dir / "merged_poc_results_1000",
+        models,
+    )
+    epsilon_values = [0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40]
+    epsilon_rows = run_epsilon_comparison(
+        true_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        predicted_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+        epsilon_values,
+    )
+    write_rows(args.output_dir / "epsilon_comparison.csv", epsilon_rows)
+    plot_epsilon_comparison(epsilon_rows, args.output_dir)
+    with (args.output_dir / "comparison.json").open("w", encoding="utf-8") as stream:
+        json.dump(
+            {
+                "mode": "cached_predictions",
+                "predictions": str(prediction_path),
+                "outcome_model": "Bernoulli(sigmoid(theta_star.T @ true_x))",
+                "theta_star": (router_module.THETA_STAR * THETA_SCALE).tolist(),
+                "theta_scale": THETA_SCALE,
+                "mean_outcome_probability": float(np.mean(outcome_probabilities)),
+                "true_judged_vectors": {
+                    "avg_satisfaction": true_summary["avg_satisfaction"],
+                    "avg_cost": true_summary["avg_cost"],
+                },
+                "neural_predicted_vectors": {
+                    "avg_satisfaction": predicted_summary["avg_satisfaction"],
+                    "avg_cost": predicted_summary["avg_cost"],
+                },
+            },
+            stream,
+            indent=2,
+        )
+    print(f"Loaded cached predictions from {prediction_path}")
+    print(json.dumps(json.loads((args.output_dir / "comparison.json").read_text()), indent=2))
+
+
+def main() -> None:
+    args = parse_args()
+    if args.cv_folds < 2:
+        raise ValueError("--cv-folds must be at least 2")
+    set_seed(args.seed)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(SRC))
+    import compare_llms as router_module
+
+    if args.alpha_scale is not None:
+        if args.alpha_scale <= 0:
+            raise ValueError("--alpha-scale must be greater than zero.")
+        router_module.ALPHA_SCALE = args.alpha_scale
+    if args.eta_reference is not None:
+        if args.eta_reference <= 0:
+            raise ValueError("--eta-reference must be greater than zero.")
+        router_module.ETA_REFERENCE = args.eta_reference
+    if args.rho_reference is not None:
+        if args.rho_reference <= 0:
+            raise ValueError("--rho-reference must be greater than zero.")
+        router_module.RHO_REFERENCE = args.rho_reference
+    records = load_records(args.dataset)
+    models, prompt_ids = validate_dataset(records)
+    train_prompts, test_prompts = split_prompt_ids(prompt_ids, args.seed)
+    train_set = set(train_prompts)
+    test_set = set(test_prompts)
+    train_records = [record for record in records if record["query_id"] in train_set]
+    test_records = [record for record in records if record["query_id"] in test_set]
+
+    print(f"Loaded {len(prompt_ids)} prompts and {len(models)} models.")
+    print(f"Random split: {len(train_prompts)} train prompts, {len(test_prompts)} test prompts.")
+    print(f"Models: {', '.join(models)}")
+    if not args.train_model:
+        run_cached_routing(
+            args, records, models, prompt_ids, train_prompts, test_prompts
+        )
+        return
+
+    if torch is None or SentenceTransformer is None:
+        raise RuntimeError(
+            "Training requires torch and sentence-transformers. "
+            "Install the experiment requirements or use --no-train-model "
+            "with cached predictions."
+        )
+    encoder = SentenceTransformer(args.encoder)
+    cache_path = args.output_dir / "text_embeddings.npy"
+    texts = [
+        f"USER PROMPT:\n{record['question']}\n\nMODEL ANSWER:\n{record['response']}"
+        for record in records
+    ]
+    if cache_path.exists() and len(np.load(cache_path, mmap_mode="r")) == len(records):
+        embeddings = np.load(cache_path)
+        print(f"Loaded cached embeddings from {cache_path}")
+    else:
+        embeddings = encoder.encode(
+            texts,
+            batch_size=64,
+            show_progress_bar=True,
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+        ).astype(np.float32)
+        np.save(cache_path, embeddings)
+        print(f"Saved embeddings to {cache_path}")
+
+    features, targets, query_ids, _, outcomes = make_features(
+        records, embeddings, models
+    )
+    train_row_indices = np.flatnonzero(np.isin(query_ids, train_prompts))
+    test_row_indices = np.flatnonzero(np.isin(query_ids, test_prompts))
+
+    rng = np.random.default_rng(args.seed)
+    fold_prompt_ids = np.asarray(train_prompts)
+    rng.shuffle(fold_prompt_ids)
+    folds = np.array_split(fold_prompt_ids, args.cv_folds)
+    cv_history = []
+    fold_summary = []
+    for fold, validation_prompts_array in enumerate(folds, 1):
+        validation_prompts = set(validation_prompts_array.tolist())
+        validation_rows = np.asarray(
+            [index for index in train_row_indices if query_ids[index] in validation_prompts]
+        )
+        fold_train_rows = np.asarray(
+            [index for index in train_row_indices if query_ids[index] not in validation_prompts]
+        )
+        model, history = train_model(
+            features, targets, fold_train_rows, validation_rows, args
+        )
+        for row in history:
+            cv_history.append({"fold": fold, **row})
+        best = min(history, key=lambda row: row["validation_loss"])
+        fold_summary.append(
+            {
+                "fold": fold,
+                "best_epoch": best["epoch"],
+                "best_validation_loss": best["validation_loss"],
+            }
+        )
+        print(
+            f"Fold {fold}/{args.cv_folds}: best epoch={best['epoch']}, "
+            f"validation MSE={best['validation_loss']:.6f}"
+        )
+    write_rows(args.output_dir / "cross_validation_history.csv", cv_history)
+    write_rows(args.output_dir / "cross_validation_summary.csv", fold_summary)
+    plot_training(
+        [
+            {
+                "epoch": row["epoch"],
+                "train_loss": row["train_loss"],
+                "validation_loss": row["validation_loss"],
+            }
+            for row in cv_history
+            if row["fold"] == 1
+        ],
+        args.output_dir / "training_performance_fold1.png",
+    )
+
+    final_epochs = max(1, int(np.median([row["best_epoch"] for row in fold_summary])))
+    final_validation_prompts = set(train_prompts[::10])
+    final_validation_rows = np.asarray(
+        [index for index in train_row_indices if query_ids[index] in final_validation_prompts]
+    )
+    final_train_rows = np.asarray(
+        [index for index in train_row_indices if query_ids[index] not in final_validation_prompts]
+    )
+    final_model, final_history = train_model(
+        features,
+        targets,
+        final_train_rows,
+        final_validation_rows,
+        args,
+        epochs=final_epochs,
+    )
+    write_rows(args.output_dir / "final_training_history.csv", final_history)
+    plot_training(final_history, args.output_dir / "training_performance_final.png")
+
+    final_model.eval()
+    with torch.no_grad():
+        predictions = final_model(torch.from_numpy(features)).numpy()
+    np.save(args.output_dir / "test_predictions.npy", predictions[test_row_indices])
+    test_order = sorted(test_prompts)
+    test_order_indices = [
+        np.flatnonzero(query_ids == query_id) for query_id in test_order
+    ]
+    true_contexts = []
+    predicted_contexts = []
+    for row_indices in test_order_indices:
+        indices = row_indices.tolist()
+        indices.sort(key=lambda index: int(np.argmax(features[index, -len(models) :])))
+        true_contexts.append(targets[indices, :QUALITY_DIMENSIONS])
+        predicted_contexts.append(predictions[indices, :QUALITY_DIMENSIONS])
+    true_contexts_array = np.asarray(true_contexts, dtype=np.float32)
+    predicted_contexts_array = np.asarray(predicted_contexts, dtype=np.float32)
+
+    # The router expects contexts normalized by sqrt(D). Generate one shared
+    # counterfactual Bernoulli outcome matrix from the true contexts.
+    actual_outcomes_array, outcome_probabilities = generate_sigmoid_outcomes(
+        true_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        router_module.THETA_STAR * THETA_SCALE,
+        args.seed + 70000,
+    )
+    compute_values = np.asarray([ESTIMATED_COMPUTE[model] for model in models])
+    true_summary, true_rows = route(
+        true_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+    )
+    predicted_summary, predicted_rows = route(
+        predicted_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+    )
+    write_poc_compatible_case(
+        true_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+        args.output_dir / "actual_judged" / "poc_results_1000",
+        epsilon=0.20,
+        context_source="actual judge quality_vector",
+    )
+    write_poc_compatible_case(
+        predicted_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+        args.output_dir / "neural_predicted" / "poc_results_1000",
+        epsilon=0.20,
+        context_source="neural predicted quality_vector",
+    )
+    write_merged_poc_comparison(
+        args.output_dir / "actual_judged" / "poc_results_1000",
+        args.output_dir / "neural_predicted" / "poc_results_1000",
+        args.output_dir / "merged_poc_results_1000",
+        models,
+    )
+    epsilon_values = [0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40]
+    epsilon_rows = run_epsilon_comparison(
+        true_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        predicted_contexts_array / np.sqrt(QUALITY_DIMENSIONS),
+        actual_outcomes_array,
+        test_order,
+        models,
+        compute_values,
+        router_module,
+        epsilon_values,
+    )
+    write_rows(args.output_dir / "epsilon_comparison.csv", epsilon_rows)
+    plot_epsilon_comparison(epsilon_rows, args.output_dir)
+    write_rows(args.output_dir / "routing_true_judged_steps.csv", true_rows)
+    write_rows(args.output_dir / "routing_neural_predicted_steps.csv", predicted_rows)
+    plot_comparison(
+        true_rows, predicted_rows, args.output_dir / "routing_satisfaction_comparison.png"
+    )
+
+    comparison = {
+        "true_judged_vectors": {
+            "avg_satisfaction": true_summary["avg_satisfaction"],
+            "avg_cost": true_summary["avg_cost"],
+            "constraint_satisfied": true_summary["constraint_satisfied"],
+            "usage_frequency": {
+                model: float(value)
+                for model, value in zip(models, true_summary["usage_frequency"])
+            },
+        },
+        "neural_predicted_vectors": {
+            "avg_satisfaction": predicted_summary["avg_satisfaction"],
+            "avg_cost": predicted_summary["avg_cost"],
+            "constraint_satisfied": predicted_summary["constraint_satisfied"],
+            "usage_frequency": {
+                model: float(value)
+                for model, value in zip(models, predicted_summary["usage_frequency"])
+            },
+        },
+        "neural_prediction_test_mse": float(
+            np.mean((predictions[test_row_indices] - targets[test_row_indices]) ** 2)
+        ),
+        "neural_prediction_test_mae": float(
+            np.mean(np.abs(predictions[test_row_indices] - targets[test_row_indices]))
+        ),
+    }
+    with (args.output_dir / "comparison.json").open("w", encoding="utf-8") as stream:
+        json.dump(comparison, stream, indent=2)
+    with (args.output_dir / "experiment_config.json").open("w", encoding="utf-8") as stream:
+        json.dump(
+            {
+                "dataset": str(args.dataset),
+                "seed": args.seed,
+                "train_prompts": len(train_prompts),
+                "test_prompts": len(test_prompts),
+                "cv_folds": args.cv_folds,
+                "encoder": args.encoder,
+                "models": models,
+                "estimated_compute_values": ESTIMATED_COMPUTE,
+                "router": {
+                    "D": QUALITY_DIMENSIONS,
+                    "epsilon_default": router_module.EPSILON,
+                    "delta": router_module.DELTA,
+                    "eta_reference": router_module.ETA_REFERENCE,
+                    "eta_rule": (
+                        "eta(T) = ETA_REFERENCE * sqrt(T_REFERENCE / T)"
+                    ),
+                    "rho_reference": router_module.RHO_REFERENCE,
+                    "T_reference": router_module.T_REFERENCE,
+                    "alpha_scale": router_module.ALPHA_SCALE,
+                    "alpha_formula": (
+                        "ALPHA_SCALE * compute_theoretical_alpha(t)"
+                    ),
+                    "beta": router_module.BETA,
+                    "zeta": router_module.ZETA,
+                    "gamma": None,
+                    "gamma_note": (
+                        "Not used by the judged-data router; gamma=0.02 only "
+                        "belongs to the synthetic theta_star generator."
+                    ),
+                    "zeta": router_module.ZETA,
+                    "n_trials": router_module.N_TRIALS,
+                    "context_normalization": "raw_quality_vector / sqrt(D)",
+                    "satisfaction_model": (
+                        "Y ~ Bernoulli(sigmoid(theta_star.T @ true_x)); "
+                        "true_x is the normalized judged quality vector"
+                    ),
+                    "theta_star": (
+                        router_module.THETA_STAR * THETA_SCALE
+                    ).tolist(),
+                    "theta_scale": THETA_SCALE,
+                    "outcome_seed": args.seed + 70000,
+                },
+                "final_epochs": final_epochs,
+                "network": {
+                    "input_features": int(features.shape[1]),
+                    "hidden_size": args.hidden_size,
+                    "hidden_size_2": args.hidden_size_2,
+                    "output_metrics": len(METRICS),
+                    "dropout": args.dropout,
+                },
+                "metrics_predicted": METRICS,
+                "epsilon_values": epsilon_values,
+                "regret_definition": (
+                    "oracle satisfaction minus selected satisfaction per prompt; "
+                    "cost regret is selected normalized cost minus cheapest "
+                    "highest-satisfaction oracle cost"
+                ),
+                "delta_definition": (
+                    "max(0, required_satisfaction - realized_satisfaction)"
+                ),
+            },
+            stream,
+            indent=2,
+        )
+    print(json.dumps(comparison, indent=2))
+
+
+if __name__ == "__main__":
+    main()
