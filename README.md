@@ -87,7 +87,7 @@ python experiments/neural_routing/run_experiment.py \
   --hidden-size 256 \
   --hidden-size-2 128 \
   --cv-folds 5 \
-  --alpha-scale 0.002 \
+  --alpha-scale 0.005 \
   --eta-reference 0.5 \
   --rho-reference 0.15
 ```
