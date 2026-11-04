@@ -1,10 +1,10 @@
 # Configurable LLM Routing Pipeline
 
-This directory contains configurable copies of the dataset builder, score exporter, and routing POC, plus a Bash script that runs them in order. The original scripts in the repository root are not changed by this workflow.
+This directory contains the maintained dataset builder, score exporter, routing POC, and a Bash script that runs them in order. Older root-level copies live in [`archive/legacy_root_scripts/`](../archive/legacy_root_scripts/).
 
 ## Run It
 
-From the repository root:
+From the repository root, after the setup in the [repository README](../README.md):
 
 ```bash
 conda activate llm_routing
@@ -102,7 +102,9 @@ This is the Python orchestration layer called by `run_routing.sh`. It loads the 
 
 ## Notes
 
-- Install the dependencies listed in the repository root README in the `llm_routing` Conda environment.
-- The builder needs network access to Hugging Face Datasets and the configured Lumen endpoint. The parser and comparator can be run separately on existing artifacts without API credentials.
+- Install the dependencies from the [repository README](../README.md) in the `llm_routing` Conda environment. Use Python 3.10.
+- The builder needs `LUMEN_API_KEY`, network access to Hugging Face Datasets, and the Lumen endpoint. The parser and comparator can be run separately on existing artifacts without API credentials.
+- Run standalone scripts from the repository root. `parse_dataset.py` defaults to `data/routing_poc/...` relative to the current working directory.
+- `build_dataset.py` and `compare_llms.py` require `--models`. Compare also requires `--compute-values`.
 - Every prompt must have exactly one successful judged record for every configured model. Do not reorder rows or mix model orders between prompts.
-- The judge-provided feature vectors are real API evaluations; the comparator's satisfaction labels and routing evaluations are simulated by the current POC model.
+- Feature vectors come from the judge API. In streaming mode (`run_routing.sh`), the online learner uses that prompt's judge-threshold `Y` for the selected model. In standalone `compare_llms.py` batch mode, satisfaction labels are simulated Bernoulli draws from a fixed preference vector. The retrospective epsilon sweep after a streaming run is diagnostic only and does not change the online decisions.

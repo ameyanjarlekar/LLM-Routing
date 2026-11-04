@@ -46,14 +46,17 @@ The default input is:
 data/routing_poc/big_dataset/routing_dataset.jsonl
 ```
 
-The script validates that the input has 2,000 prompts and 11 records per
-prompt. It makes a fixed-seed random prompt-level split:
+The intended input is the 2,000-prompt, 11-model judged file under
+`data/routing_poc/big_dataset/`. The script checks that every prompt has the
+same number of models and that each model has an estimated compute value. It
+then makes a fixed-seed random prompt-level split (half train, half test). On
+the default 2,000-prompt file that is:
 
 - 1,000 prompts for training and five-fold cross-validation
 - 1,000 held-out prompts for routing evaluation
 
 No records from a test prompt are used for training or validation. Text
-embeddings are cached in `results/text_embeddings.npy`.
+embeddings are cached in `<output-dir>/text_embeddings.npy`.
 
 Five-fold CV records training and validation MSE for every epoch. The default
 training budget is 100 epochs. The median best epoch across folds determines
@@ -63,27 +66,31 @@ The final model is trained on 90% of the training prompts, with the remaining
 
 ## Install
 
-Use the project environment and install the experiment dependencies:
+Use the project environment from the [repository README](../../README.md) and
+install the experiment dependencies:
 
 ```bash
-python -m pip install torch sentence-transformers matplotlib numpy tqdm
+python -m pip install -r experiments/neural_routing/requirements.txt
 ```
 
 The encoder downloads `all-MiniLM-L6-v2` the first time it is used.
 
 ## Run
 
-From the repository root:
-
-```bash
-python experiments/neural_routing/run_experiment.py
-```
-
-By default this trains the predictor. To skip training and directly run the
-router using an existing `test_predictions.npy`, use:
+From the repository root. Pass `--output-dir`; if you omit it, results go to
+`src/neural_routing_experiment/results`.
 
 ```bash
 python experiments/neural_routing/run_experiment.py \
+  --output-dir experiments/neural_routing/results
+```
+
+By default this trains the predictor. To skip training and reuse an existing
+`test_predictions.npy`, use:
+
+```bash
+python experiments/neural_routing/run_experiment.py \
+  --output-dir experiments/neural_routing/results \
   --no-train-model \
   --predictions experiments/neural_routing/results/test_predictions.npy
 ```
@@ -99,6 +106,7 @@ Router hyperparameters can be overridden from the command line:
 
 ```bash
 python experiments/neural_routing/run_experiment.py \
+  --output-dir experiments/neural_routing/results \
   --alpha-scale 0.002 \
   --eta-reference 0.5 \
   --rho-reference 0.15
