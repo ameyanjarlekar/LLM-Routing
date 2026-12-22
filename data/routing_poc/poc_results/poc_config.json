@@ -1,0 +1,42 @@
+{
+  "models": [
+    "nemotron-3-super-120b-a12b",
+    "deepseek-v4-flash",
+    "qwen3.6-35b-a3b",
+    "gemma-4-31b-it",
+    "qwen3.8-27b"
+  ],
+  "compute_values": [
+    120.0,
+    284.0,
+    35.0,
+    30.7,
+    27.0
+  ],
+  "costs": [
+    0.4225352112676056,
+    1.0,
+    0.12323943661971831,
+    0.10809859154929577,
+    0.09507042253521127
+  ],
+  "D": 6,
+  "epsilon": 0.2,
+  "delta": 0.05,
+  "T": 1000,
+  "N_TRIALS": 100,
+  "eta_reference": 0.5,
+  "rho_reference": 0.15,
+  "T_reference": 100,
+  "alpha_scale": 0.005,
+  "beta": 1.0,
+  "satisfaction_feedback": "judge threshold for the selected model",
+  "context_normalization": "x = raw_quality_vector / sqrt(D)",
+  "routing_order": "sequential prompt order",
+  "fallback": false,
+  "main_figures": [
+    "poc_cost_vs_epsilon.png",
+    "poc_satisfaction_vs_epsilon.png",
+    "poc_model_selection_vs_epsilon.png"
+  ]
+}

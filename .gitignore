@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Local credentials and runtime logs
+.env
+*.log
+
+# Temporary/resume files
+*.tmp
+*.ruxl*
+
+# Generated experiment artifacts
+data/routing_poc/responses.jsonl
+data/routing_poc/big_dataset (Copy)/
+experiments/neural_routing/results/
+data/**/*.jsonl
+data/**/*.npy

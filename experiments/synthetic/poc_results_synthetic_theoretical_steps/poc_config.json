@@ -1,0 +1,120 @@
+{
+  "seed": 12345,
+  "D": 8,
+  "K_learned_models": 5,
+  "N_actions_with_fallback": 6,
+  "T": 1000,
+  "epsilon": 0.2,
+  "delta": 0.05,
+  "nu": 0.9,
+  "eta": 0.10681875102683717,
+  "rho": 0.46808261208219865,
+  "frozen_alpha_scale": 0.005,
+  "L": 3.0,
+  "S": 1.0,
+  "BETA": 1.0,
+  "ZETA": 2.5,
+  "XI": 0.35,
+  "model_costs": [
+    0.1,
+    0.25,
+    0.4,
+    0.6,
+    0.8
+  ],
+  "fallback": {
+    "index": 5,
+    "cost": 1.0,
+    "ucb": 1.0,
+    "satisfaction": 1.0,
+    "learned": false
+  },
+  "model_radii": [
+    1.05,
+    1.1625,
+    1.275,
+    1.3875,
+    1.5
+  ],
+  "theta_star": [
+    0.6015056485405026,
+    0.5012547071170855,
+    0.4010037656936684,
+    0.3007528242702513,
+    0.2005018828468342,
+    0.1002509414234171,
+    0.15037641213512565,
+    0.25062735355854276
+  ],
+  "theta_star_norm": 1.0,
+  "model_directions": [
+    [
+      -0.5271251701082841,
+      0.467854589859372,
+      -0.3223343493602637,
+      -0.09595050800096094,
+      -0.027893422652079506,
+      -0.2742885805925268,
+      -0.5063810104052608,
+      0.24023157338893045
+    ],
+    [
+      0.10420803083094181,
+      -0.5636322988483606,
+      0.6775057221859745,
+      0.279526070084246,
+      -0.2191731465074916,
+      0.2603910622012215,
+      -0.1347712983660216,
+      -0.01751611447296764
+    ],
+    [
+      0.2523306720668129,
+      -0.40197526521325455,
+      0.18420175619160092,
+      0.4474967874190015,
+      0.42296856237298647,
+      -0.09586571585163794,
+      0.2888202797254939,
+      -0.5187019010417416
+    ],
+    [
+      -0.04360726442505666,
+      0.12390705031631649,
+      -0.370383975492405,
+      -0.022518420988381593,
+      0.4754506720061378,
+      0.7217352804106625,
+      0.2142914223653732,
+      0.22842528447171573
+    ],
+    [
+      -0.35627047837686987,
+      -0.4492957189308631,
+      -0.5246757905367789,
+      0.20118821630532946,
+      0.2793504410107656,
+      -0.24473380019552773,
+      -0.45646085459366303,
+      0.09568440836714318
+    ]
+  ],
+  "context_generation": "Fixed random model directions; random tangent perturbation; uniform-ish random radius inside the model-specific cap; xi mixture toward user direction.",
+  "satisfaction_model": "p[t,a] = clip(theta_star^T x[t,a], 0, 1)",
+  "outcome_generation": "Y[t,a] ~ Bernoulli(p[t,a])",
+  "potential_outcomes_fixed": true,
+  "fallback_used_in_learning": false,
+  "models": [
+    "Model-1",
+    "Model-2",
+    "Model-3",
+    "Model-4",
+    "Model-5"
+  ],
+  "baseline_methods": {
+    "ours": "Ours (contextual + safety margin)",
+    "global_constrained": "Global constrained (SLARouter-style proxy)",
+    "unconstrained_contextual": "Unconstrained contextual (BaRP-style proxy)",
+    "expectation_primal_dual": "Expectation-constrained primal-dual"
+  }
+}

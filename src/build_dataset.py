@@ -71,11 +71,12 @@ def call_model(
     Call Lumen/OpenAI-compatible endpoint with retries.
     """
     for attempt in range(max_retries):
+        request_max_tokens = max_tokens * (2 ** attempt)
         try:
             response = client.chat.completions.create(
                 model=model,
                 messages=messages,
-                max_tokens=max_tokens,
+                max_tokens=request_max_tokens,
                 temperature=temperature,
             )
 
@@ -88,6 +89,14 @@ def call_model(
                     "completion_tokens": response.usage.completion_tokens,
                     "total_tokens": response.usage.total_tokens,
                 }
+
+            if not str(content or "").strip():
+                print(
+                    f"\n[{model}] returned an empty response on "
+                    f"attempt {attempt + 1}/{max_retries}; "
+                    f"retrying with max_tokens={request_max_tokens * 2}"
+                )
+                continue
 
             return {
                 "success": True,
@@ -304,6 +313,45 @@ def load_queries(
     return selected
 
 
+def load_append_plan(append_plan_file, requested_counts):
+    """Load an append plan, including plans written before query_id was named."""
+    with append_plan_file.open(encoding="utf-8") as stream:
+        plan_rows = [json.loads(line) for line in stream if line.strip()]
+
+    planned_counts = {
+        source: sum(row.get("source") == source for row in plan_rows)
+        for source in ("mmlu-pro", "wildbench-v2", "wildchat")
+    }
+    if planned_counts != requested_counts:
+        raise ValueError(
+            f"{append_plan_file} was created for counts {planned_counts}, "
+            f"but this run requests {requested_counts}. Use the original "
+            "command to resume it or remove the plan before starting a "
+            "different append operation."
+        )
+
+    if plan_rows and "query_id" not in plan_rows[0]:
+        if all("index" in row and "query_id" not in row for row in plan_rows):
+            for row in plan_rows:
+                row["query_id"] = row.pop("index")
+            print(f"Using legacy append plan IDs from {append_plan_file}")
+        else:
+            raise ValueError(
+                f"{append_plan_file} must contain a query_id field in every row."
+            )
+
+    if not plan_rows or any("query_id" not in row for row in plan_rows):
+        raise ValueError(
+            f"{append_plan_file} must contain a query_id field in every row."
+        )
+
+    query_ids = [row["query_id"] for row in plan_rows]
+    if len(set(query_ids)) != len(query_ids):
+        raise ValueError(f"{append_plan_file} contains duplicate query_id values.")
+
+    return pd.DataFrame(plan_rows).set_index("query_id")
+
+
 # ============================================================
 # FORMAT MMLU-PRO QUESTION
 # ============================================================
@@ -356,6 +404,33 @@ METRIC_KEYS = [
     "safety",
     "satisfaction",
 ]
+
+
+def has_valid_response(record):
+    """Return whether a cached response contains usable model text."""
+    return bool(record.get("success")) and bool(
+        str(record.get("response") or "").strip()
+    )
+
+
+def recorded_max_tokens(record):
+    """Return the token budget stored on a response attempt, if any."""
+    value = record.get("initial_max_tokens", record.get("max_tokens"))
+    if value is None:
+        return None
+    return int(value)
+
+
+def has_valid_judgment(record):
+    """Return whether a cached judgment is complete and not a failure fallback."""
+    metrics = record.get("judge_metrics", {})
+    return (
+        bool(str(record.get("response") or "").strip())
+        and all(metric in metrics for metric in METRIC_KEYS)
+        and not all(float(metrics[metric]) == 0.0 for metric in METRIC_KEYS)
+        and len(record.get("quality_vector", [])) == 6
+        and "Y" in record
+    )
 
 def judge_response(query, response):
     zero_scores = {k: 0.0 for k in METRIC_KEYS}
@@ -484,6 +559,17 @@ def parse_args():
         help="Model used to judge candidate responses.",
     )
     parser.add_argument(
+        "--initial-max-tokens",
+        "--max-tokens",
+        dest="initial_max_tokens",
+        type=int,
+        default=512,
+        help=(
+            "Initial max_tokens for candidate model responses. Each retry "
+            "doubles the previous token budget."
+        ),
+    )
+    parser.add_argument(
         "--output-dir",
         default=str(OUTPUT_DIR),
         help="Directory for responses, judged records, and summary CSV.",
@@ -492,6 +578,14 @@ def parse_args():
         "--append-existing",
         action="store_true",
         help="Append new prompts while preserving existing responses and judgments.",
+    )
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help=(
+            "Only retry existing failed responses that have failed exactly "
+            "once. Pairs that have failed more than once are skipped."
+        ),
     )
     args = parser.parse_args()
     if args.n_queries is not None:
@@ -503,10 +597,16 @@ def parse_args():
         args.n_mmlu = args.n_queries
     if args.n_mmlu < 0 or args.n_wildbench < 0 or args.n_wildchat < 0:
         parser.error("Prompt counts cannot be negative.")
-    if args.n_mmlu + args.n_wildbench + args.n_wildchat < 1:
+    if (
+        not args.retry_failed
+        and args.n_mmlu + args.n_wildbench + args.n_wildchat < 1
+    ):
         parser.error(
-            "Request at least one MMLU-Pro, WildBench, or WildChat prompt."
+            "Request at least one MMLU-Pro, WildBench, or WildChat prompt, "
+            "or pass --retry-failed."
         )
+    if args.initial_max_tokens < 1:
+        parser.error("--initial-max-tokens must be greater than zero.")
     args.n_queries = args.n_mmlu + args.n_wildbench + args.n_wildchat
     args.models = [model.strip() for model in args.models.split(",")]
     if not args.models or any(not model for model in args.models):
@@ -550,13 +650,19 @@ def main(args=None):
     print("=" * 80)
 
     existing_responses = {}
+    failed_attempt_counts = {}
     if RESPONSES_FILE.exists():
         with open(RESPONSES_FILE, "r") as f:
             for line in f:
                 if line.strip():
                     rec = json.loads(line)
                     # Key by (query_id, model) tuple
-                    existing_responses[(rec["query_id"], rec["model"])] = rec
+                    key = (rec["query_id"], rec["model"])
+                    existing_responses[key] = rec
+                    if not has_valid_response(rec):
+                        failed_attempt_counts[key] = (
+                            failed_attempt_counts.get(key, 0) + 1
+                        )
         print(f"Loaded {len(existing_responses)} existing responses from {RESPONSES_FILE}")
 
     existing_questions = {}
@@ -568,30 +674,52 @@ def main(args=None):
         )
 
     append_plan_file = OUTPUT_DIR / "append_plan.jsonl"
-    if (
+    if args.retry_failed:
+        retry_rows = []
+        seen_query_ids = set()
+        for record in existing_responses.values():
+            if record.get("model") not in MODELS:
+                continue
+            if has_valid_response(record):
+                continue
+            key = (int(record["query_id"]), record.get("model"))
+            if failed_attempt_counts.get(key, 0) != 1:
+                continue
+            query_id = int(record["query_id"])
+            if query_id in seen_query_ids:
+                continue
+            seen_query_ids.add(query_id)
+            retry_rows.append(
+                {
+                    "query_id": query_id,
+                    "source": record.get("source", "mmlu-pro"),
+                    "category": record.get("category", "unknown"),
+                    "question": record.get("question", ""),
+                    "options": [],
+                }
+            )
+        if not retry_rows:
+            print("No failed responses found for the requested models.")
+            queries_df = pd.DataFrame(
+                columns=["source", "category", "question", "options"]
+            )
+        else:
+            queries_df = pd.DataFrame(retry_rows).set_index("query_id")
+        print(
+            f"Retrying failed responses for {len(queries_df)} prompts "
+            f"at initial_max_tokens={args.initial_max_tokens}"
+        )
+    elif (
         args.append_existing
         and append_plan_file.exists()
         and append_plan_file.stat().st_size > 0
     ):
-        with append_plan_file.open(encoding="utf-8") as stream:
-            plan_rows = [json.loads(line) for line in stream if line.strip()]
-        planned_counts = {
-            source: sum(row.get("source") == source for row in plan_rows)
-            for source in ("mmlu-pro", "wildbench-v2", "wildchat")
-        }
         requested_counts = {
             "mmlu-pro": args.n_mmlu,
             "wildbench-v2": args.n_wildbench,
             "wildchat": args.n_wildchat,
         }
-        if planned_counts != requested_counts:
-            raise ValueError(
-                f"{append_plan_file} was created for counts {planned_counts}, "
-                f"but this run requests {requested_counts}. Use the original "
-                "command to resume it or remove the plan before starting a "
-                "different append operation."
-            )
-        queries_df = pd.DataFrame(plan_rows).set_index("query_id")
+        queries_df = load_append_plan(append_plan_file, requested_counts)
         print(f"Loaded append plan with {len(queries_df)} prompts")
     else:
         queries_df = load_queries(
@@ -622,19 +750,42 @@ def main(args=None):
             queries_df.iterrows(),
             total=len(queries_df),
         ):
-            query = format_question(row)
+            query = (
+                str(row["question"])
+                if args.retry_failed
+                else format_question(row)
+            )
 
             for model in MODELS:
                 key = (int(query_id), model)
+                cached = existing_responses.get(key)
+                failed_attempts = failed_attempt_counts.get(key, 0)
 
                 # Reuse existing response if available
                 if (
-                    key in existing_responses
-                    and existing_responses[key].get("success")
-                    and existing_responses[key].get("question") == query
+                    cached
+                    and has_valid_response(cached)
+                    and cached.get("question") == query
                 ):
-                    all_records.append(existing_responses[key])
+                    all_records.append(cached)
                     continue
+
+                if args.retry_failed and cached is None:
+                    continue
+
+                if cached and not has_valid_response(cached) and failed_attempts >= 2:
+                    print(
+                        f"\nSkipping query {query_id} | {model}: failed "
+                        f"{failed_attempts} times already"
+                    )
+                    all_records.append(cached)
+                    continue
+
+                prompt = (
+                    str(cached.get("question") or query)
+                    if cached
+                    else query
+                )
 
                 print(
                     f"\nQuery {query_id + 1}/{N_QUERIES}"
@@ -646,10 +797,10 @@ def main(args=None):
                     messages=[
                         {
                             "role": "user",
-                            "content": query,
+                            "content": prompt,
                         }
                     ],
-                    max_tokens=512,
+                    max_tokens=args.initial_max_tokens,
                     temperature=0.0,
                 )
 
@@ -657,38 +808,57 @@ def main(args=None):
                     "query_id": int(query_id),
                     "source": str(row.get("source", "mmlu-pro")),
                     "category": str(row["category"]),
-                    "question": query,
+                    "question": prompt,
                     "model": model,
                     "response": result["content"],
                     "usage": result["usage"],
                     "success": result["success"],
+                    "initial_max_tokens": args.initial_max_tokens,
                 }
 
                 f.write(json.dumps(record) + "\n")
                 f.flush()
+                existing_responses[key] = record
+                if not has_valid_response(record):
+                    failed_attempt_counts[key] = failed_attempts + 1
 
                 all_records.append(record)
 
     successful_pairs = {
         (record["query_id"], record["model"])
         for record in all_records
-        if record["success"]
+        if has_valid_response(record)
     }
     missing_responses = [
         (query_id, model)
         for query_id in queries_df.index
         for model in MODELS
         if (query_id, model) not in successful_pairs
+        and (
+            not args.retry_failed
+            or (query_id, model) in existing_responses
+        )
     ]
     if missing_responses:
         preview = ", ".join(
             f"query {query_id}: {model}"
             for query_id, model in missing_responses[:10]
         )
-        raise RuntimeError(
+        message = (
             f"Could not collect responses for {len(missing_responses)} "
-            f"query/model pairs ({preview}). Re-run to retry failed calls."
+            f"query/model pairs ({preview})."
         )
+        retryable_missing = [
+            pair
+            for pair in missing_responses
+            if failed_attempt_counts.get(pair, 0) < 2
+        ]
+        if args.retry_failed or not retryable_missing:
+            print(f"\n{message} Continuing with successful responses.")
+        else:
+            raise RuntimeError(
+                f"{message} Re-run to retry failed calls."
+            )
 
     # --------------------------------------------------------
     # STEP 2:
@@ -709,20 +879,18 @@ def main(args=None):
                 key = (judged_record.get("query_id"), judged_record.get("model"))
                 metrics = judged_record.get("judge_metrics", {})
                 if (
-                    all(metric in metrics for metric in METRIC_KEYS)
-                    and len(judged_record.get("quality_vector", [])) == 6
-                    and "Y" in judged_record
+                    has_valid_judgment(judged_record)
                 ):
                     existing_judgments[key] = judged_record
         print(f"Loaded {len(existing_judgments)} existing judgments from {DATASET_FILE}")
 
     final_records = []
-    if args.append_existing:
+    if args.append_existing or args.retry_failed:
         final_records.extend(existing_judgments.values())
     pending_records = []
 
     for record in all_records:
-        if not record["success"]:
+        if not has_valid_response(record):
             continue
 
         key = (record.get("query_id"), record.get("model"))

@@ -1,0 +1,84 @@
+{
+  "true_judged_vectors": {
+    "avg_satisfaction": 0.941,
+    "avg_cost": 0.2999583333333334,
+    "constraint_satisfied": true,
+    "usage_frequency": {
+      "deepseek-v4-flash": 0.13,
+      "gemma-4-31b-it": 0.444,
+      "nemotron-3-super-120b-a12b": 0.017,
+      "ornith-1.0-35b": 0.004,
+      "qwen3.6-35b-a3b": 0.002,
+      "qwen3.8-flash": 0.403
+    }
+  },
+  "neural_predicted_vectors": {
+    "avg_satisfaction": 0.901,
+    "avg_cost": 0.26183333333333336,
+    "constraint_satisfied": true,
+    "usage_frequency": {
+      "deepseek-v4-flash": 0.012,
+      "gemma-4-31b-it": 0.976,
+      "nemotron-3-super-120b-a12b": 0.0,
+      "ornith-1.0-35b": 0.0,
+      "qwen3.6-35b-a3b": 0.0,
+      "qwen3.8-flash": 0.012
+    }
+  },
+  "neural_prediction_test_mse": 0.09806660562753677,
+  "neural_prediction_test_mae": 0.21116824448108673,
+  "neural_prediction_test_metrics_by_model": {
+    "deepseek-v4-flash": {
+      "mse": 0.1044907197356224,
+      "mae": 0.2379218339920044
+    },
+    "gemma-4-31b-it": {
+      "mse": 0.10579200088977814,
+      "mae": 0.23361052572727203
+    },
+    "nemotron-3-super-120b-a12b": {
+      "mse": 0.1599379926919937,
+      "mae": 0.3406653106212616
+    },
+    "ornith-1.0-35b": {
+      "mse": 0.03138342127203941,
+      "mae": 0.06722921133041382
+    },
+    "qwen3.6-35b-a3b": {
+      "mse": 0.025527700781822205,
+      "mae": 0.05968961864709854
+    },
+    "qwen3.8-flash": {
+      "mse": 0.16126778721809387,
+      "mae": 0.3278929889202118
+    }
+  },
+  "neural_prediction_train_mse": 0.07630536705255508,
+  "neural_prediction_train_mae": 0.18468885123729706,
+  "neural_prediction_train_metrics_by_model": {
+    "deepseek-v4-flash": {
+      "mse": 0.09074065089225769,
+      "mae": 0.22078122198581696
+    },
+    "gemma-4-31b-it": {
+      "mse": 0.08628709614276886,
+      "mae": 0.21075910329818726
+    },
+    "nemotron-3-super-120b-a12b": {
+      "mse": 0.11711207777261734,
+      "mae": 0.28799426555633545
+    },
+    "ornith-1.0-35b": {
+      "mse": 0.02472512237727642,
+      "mae": 0.05791002884507179
+    },
+    "qwen3.6-35b-a3b": {
+      "mse": 0.02247139811515808,
+      "mae": 0.05416654795408249
+    },
+    "qwen3.8-flash": {
+      "mse": 0.11649582535028458,
+      "mae": 0.2765219509601593
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "experiment": "5-user personalized versus pooled theta learning",
+  "users": [
+    "user_1",
+    "user_2",
+    "user_3",
+    "user_4",
+    "user_5"
+  ],
+  "user_count": 5,
+  "prompts_per_user": 1000,
+  "models": [
+    "deepseek-v4-flash",
+    "nemotron-3-super-120b-a12b",
+    "ornith-1.0-35b",
+    "qwen3.6-35b-a3b",
+    "qwen3.8-flash"
+  ],
+  "theta_vectors": [
+    [
+      1.6060705734912135,
+      0.3138066900480224,
+      1.5532661196647823,
+      0.4618425288312643,
+      0.1811375559859993,
+      1.913979545377217
+    ],
+    [
+      0.08102004056294643,
+      2.140291058625171,
+      1.2796715918171242,
+      1.6272412957125428,
+      0.3560520658018185,
+      0.018526911738714544
+    ],
+    [
+      2.2027053440004134,
+      0.9746927890327103,
+      0.49177661728634176,
+      1.0053423308757612,
+      0.9700890253083437,
+      1.0022140359901457
+    ],
+    [
+      0.15051186207546274,
+      0.16803136061963533,
+      0.7713013649145338,
+      1.080230956237084,
+      1.3167289728813607,
+      2.3352797988390557
+    ],
+    [
+      0.22317906505896593,
+      1.8364077593812624,
+      1.8849421163481752,
+      1.3163201008100796,
+      0.4685328722341906,
+      0.26938671841774225
+    ]
+  ],
+  "theta_vector_norms": [
+    2.9999999999999996,
+    2.9999999999999996,
+    2.9999999999999996,
+    3.0,
+    2.9999999999999996
+  ],
+  "theta_generation": "Independent seeded absolute standard-normal vectors with strictly positive elements, normalized to theta_scale.",
+  "theta_scale": 3.0,
+  "feedback_source": "Per-user Bernoulli outcomes generated once from true judged contexts with the user's theta; reused for true-judged and neural-predicted context comparisons.",
+  "epsilon": 0.3,
+  "trials": 100,
+  "sample_policy": "Each user routes all 1,000 held-out prompts. Each replay uses the same seeded prompt permutation and user schedule for both methods and both context sources.",
+  "methods": {
+    "personalized": "Maintain separate regularized logistic-MLE theta, design matrix, and confidence bonus history for each user.",
+    "pooled": "Maintain one regularized logistic-MLE theta and design matrix updated with selected observations from all users."
+  },
+  "plots": [
+    "true_judged_multi_user_satisfaction.png",
+    "true_judged_multi_user_cost.png",
+    "true_judged_multi_user_constraint.png",
+    "neural_predicted_multi_user_satisfaction.png",
+    "neural_predicted_multi_user_cost.png",
+    "neural_predicted_multi_user_constraint.png"
+  ]
+}

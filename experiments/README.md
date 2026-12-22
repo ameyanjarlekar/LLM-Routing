@@ -1,7 +1,10 @@
 # Experiments
 
 - [`neural_routing/`](./neural_routing/) compares judged quality vectors with
-  neural predictions and runs the online router.
+  neural predictions and runs the online router. Its
+  [`judged_data_experiments.ipynb`](./neural_routing/judged_data_experiments.ipynb)
+  runs paper-style algorithm comparisons and ablations on the 6,000-prompt
+  judged dataset.
 - [`synthetic/`](./synthetic/) contains the standalone synthetic experiment
   runner and notebook.
 

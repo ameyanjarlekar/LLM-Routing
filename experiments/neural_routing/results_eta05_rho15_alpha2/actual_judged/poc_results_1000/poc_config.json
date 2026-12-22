@@ -1,0 +1,71 @@
+{
+  "models": [
+    "deepseek-v4-flash",
+    "gemma-4-31b-it",
+    "nemotron-3-super-120b-a12b",
+    "ornith-1.0-35b",
+    "qwen3.6-35b-a3b",
+    "qwen3.8-flash"
+  ],
+  "compute_values": [
+    70.0,
+    31.0,
+    120.0,
+    35.0,
+    35.0,
+    27.0
+  ],
+  "costs": [
+    0.5833333333333334,
+    0.25833333333333336,
+    1.0,
+    0.2916666666666667,
+    0.2916666666666667,
+    0.225
+  ],
+  "D": 6,
+  "epsilon": 0.2,
+  "delta": 0.05,
+  "epsilon_sweep": [
+    0.1,
+    0.15,
+    0.2,
+    0.25,
+    0.3,
+    0.35,
+    0.4
+  ],
+  "T": 1000,
+  "N_TRIALS": 100,
+  "nu": 0.9,
+  "eta_rule": "eta = C_eta / sqrt(T)",
+  "rho_rule": "rho = C_rho / sqrt(T)",
+  "alpha_scale": 0.005,
+  "eta_multiplier": 1.0,
+  "rho_multiplier": 1.0,
+  "alpha_scale_multiplier": 1.0,
+  "alpha_formula": "ALPHA_SCALE * compute_theoretical_alpha(t)",
+  "beta": 1.0,
+  "zeta": 2.5,
+  "gamma": null,
+  "gamma_note": "Not used by the judged-data router; gamma=0.02 only belongs to the synthetic theta_star generator.",
+  "satisfaction_feedback": "shared Y ~ Bernoulli(sigmoid(theta_star.T @ true_x))",
+  "theta_star": [
+    3.144854510165755,
+    2.6207120918047955,
+    2.0965696734438364,
+    1.5724272550828775,
+    1.0482848367219182,
+    0.5241424183609591
+  ],
+  "theta_scale": 5.0,
+  "outcome_seed": null,
+  "context_source": "actual judge quality_vector",
+  "context_normalization": "x = raw_quality_vector / sqrt(D)",
+  "fallback": false,
+  "main_figures": [
+    "poc_cost_vs_epsilon.png",
+    "poc_satisfaction_vs_epsilon.png",
+    "poc_model_selection_vs_epsilon.png"
+  ]
+}

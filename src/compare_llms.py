@@ -117,16 +117,17 @@ DELTA = 0.05
 S = 1.0
 
 # ------------------------------------------------
-# Reference values at T=100. Both parameters scale as 1/sqrt(T).
-ETA_REFERENCE = 0.5
-RHO_REFERENCE = 0.15
-T_REFERENCE = 100
+# The theoretical step sizes use nu=0.9 and scale as 1/sqrt(T).
+NU = 0.9
 
 # ------------------------------------------------
 # Same empirical UCB scale as synthetic experiments.
 # ------------------------------------------------
 
 ALPHA_SCALE = 0.005
+ETA_MULTIPLIER = 1.0
+RHO_MULTIPLIER = 1.0
+ALPHA_SCALE_MULTIPLIER = 1.0
 
 # ------------------------------------------------
 # Regularization.
@@ -213,31 +214,34 @@ assert np.isclose(
 # ETA
 # ================================================================
 
-def compute_eta(T):
+def compute_eta(T, epsilon=EPSILON, delta=DELTA, nu=NU):
     """
-    Primal step size scaled from eta=0.5 at T=100.
+    Compute eta from the theoretical epsilon/delta constants.
 
-        eta(T) = 0.5 * sqrt(100 / T)
+        xi = (1 - nu) / epsilon
+        C_eta = 1 / ((1 - xi) * epsilon * sqrt(2 log(4 / delta)))
+        eta = C_eta / sqrt(T)
     """
-    if T <= 0:
-        raise ValueError("T must be greater than zero.")
-    return ETA_REFERENCE * math.sqrt(T_REFERENCE / float(T))
+    if T <= 0 or epsilon <= 0 or delta <= 0 or nu <= 0 or nu > 1:
+        raise ValueError("T, epsilon, delta, and nu must be valid positive values.")
+    xi = (1.0 - nu) / epsilon
+    if xi >= 1.0:
+        raise ValueError("xi = (1 - nu) / epsilon must be less than one.")
+    confidence = math.sqrt(2.0 * math.log(4.0 / delta))
+    c_eta = 1.0 / ((1.0 - xi) * epsilon * confidence)
+    return c_eta / math.sqrt(float(T))
 
 
 # ================================================================
 # RHO
 # ================================================================
 
-def compute_rho(
-    T,
-):
-
-    return (
-        RHO_REFERENCE
-        * math.sqrt(
-            T_REFERENCE / T
-        )
-    )
+def compute_rho(T, delta=DELTA):
+    """Compute rho = C_rho / sqrt(T), with C_rho = 5 sqrt(2 log(4/delta))."""
+    if T <= 0 or delta <= 0:
+        raise ValueError("T and delta must be greater than zero.")
+    c_rho = 5.0 * math.sqrt(2.0 * math.log(4.0 / delta))
+    return c_rho / math.sqrt(float(T))
 
 
 # ================================================================
@@ -765,7 +769,11 @@ def compute_ucbs(
 
 def compute_alpha_t(t):
     """Return the scaled confidence radius used at online step t."""
-    return ALPHA_SCALE * compute_theoretical_alpha(t)
+    return (
+        ALPHA_SCALE
+        * ALPHA_SCALE_MULTIPLIER
+        * compute_theoretical_alpha(t)
+    )
 
 
 # ================================================================
@@ -778,8 +786,8 @@ class StreamingRouter:
     def __init__(self, horizon, epsilon=EPSILON):
         self.horizon = int(horizon)
         self.epsilon = float(epsilon)
-        self.eta = compute_eta(self.horizon)
-        self.rho = compute_rho(self.horizon)
+        self.eta = ETA_MULTIPLIER * compute_eta(self.horizon, self.epsilon)
+        self.rho = RHO_MULTIPLIER * compute_rho(self.horizon)
         self.V = BETA * np.eye(D)
         self.b = np.zeros(D)
         self.theta_hat = np.zeros(D)
@@ -878,20 +886,16 @@ def run_online_trial(
     )
 
     # ------------------------------------------------------------
-    # Horizon-scaled eta.
+    # Theoretical eta scaled by the horizon.
     # ------------------------------------------------------------
 
-    eta = compute_eta(
-        T
-    )
+    eta = ETA_MULTIPLIER * compute_eta(T, epsilon)
 
     # ------------------------------------------------------------
-    # Horizon-scaled rho.
+    # Theoretical rho scaled by the horizon.
     # ------------------------------------------------------------
 
-    rho = compute_rho(
-        T
-    )
+    rho = RHO_MULTIPLIER * compute_rho(T)
 
     # ------------------------------------------------------------
     # Regularized design matrix.
@@ -1406,9 +1410,7 @@ def run_default_poc(
     print()
     print(
         "eta =",
-        compute_eta(
-            T
-        ),
+        compute_eta(T, EPSILON),
     )
 
     print(
@@ -1602,7 +1604,7 @@ def run_epsilon_sweep(
         epsilon_values
     ):
 
-        eta = compute_eta(X.shape[0])
+        eta = compute_eta(X.shape[0], epsilon)
 
         print(
             f"Running epsilon={epsilon:.2f} "
@@ -2348,17 +2350,14 @@ def main(args=None):
         "N_TRIALS":
             N_TRIALS,
 
-        "eta_reference":
-            ETA_REFERENCE,
+        "nu":
+            NU,
 
         "eta_rule":
-            "eta(T) = ETA_REFERENCE * sqrt(T_REFERENCE / T)",
+            "C_eta / sqrt(T), C_eta = 1 / ((1 - xi) * epsilon * sqrt(2 log(4 / delta)))",
 
-        "rho_reference":
-            RHO_REFERENCE,
-
-        "T_reference":
-            T_REFERENCE,
+        "rho_rule":
+            "C_rho / sqrt(T), C_rho = 5 * sqrt(2 log(4 / delta))",
 
         "alpha_scale":
             ALPHA_SCALE,
