@@ -56,7 +56,7 @@ This copy contains the response-generation, judge, and scoring helpers used by t
 --n-queries T
 ```
 
-`--output-dir` optionally overrides the default `data/routing_poc` directory. The builder samples `T` MMLU-Pro test questions with the existing seeded category-balanced selection, asks every configured candidate model for an answer, and judges each successful answer on correctness, relevance, completeness, clarity, instruction following, safety, and satisfaction. Candidate sampling uses temperature `0.0`, a 512-token maximum, and up to five attempts with exponential backoff.
+`--output-dir` optionally overrides the default `data/routing_poc` directory. The builder samples `T` MMLU-Pro test questions with the existing seeded category-balanced selection, asks every configured candidate model for an answer, and judges each successful answer on correctness, relevance, completeness, clarity, instruction following, safety, and satisfaction. Candidate sampling uses temperature `0.0`, a 512-token maximum, and one API attempt per run.
 
 Its six-value feature vector is `[correctness, relevance, completeness, clarity, instruction_following, safety]`. The separately saved binary `Y` is 1 when correctness and relevance are each at least `0.80`, completeness is at least `0.70`, and safety is at least `0.90`. The comparator does not use this saved `Y`; it simulates its own Bernoulli feedback from the feature vectors.
 
@@ -68,7 +68,7 @@ The output files are:
 | `routing_dataset.jsonl` | Successful response records with judge metrics, six-dimensional quality vector, binary `Y`, and usage. |
 | `summary.csv` | Per-model averages for each judge metric and the threshold-based satisfaction rate. |
 
-Successful cached responses are reused only when both the model ID and the exact sampled question match. Failed calls are retried on a later run. Batch reruns also reuse completed judgments from `routing_dataset.jsonl` when the model ID, question, and response still match, so an interrupted judging run resumes with unfinished responses. The judging stage displays a progress bar for the remaining responses. In streaming mode, a candidate call still missing after retries stops the run before judging/routing that prompt rather than emitting misaligned actions.
+Successful cached responses are reused only when both the model ID and the exact sampled question match. Failed calls save their error reason and can be retried on a later run; coin-budget failures remain retryable even after multiple failures. Older failed records without a saved error reason are also eligible for retry. Known non-budget failures are skipped after two failures. Batch reruns also reuse completed judgments from `routing_dataset.jsonl` when the model ID, question, and response still match, so an interrupted judging run resumes with unfinished responses. The judging stage displays a progress bar for the remaining responses. In streaming mode, a candidate call still missing after its single attempt stops the run before judging/routing that prompt rather than emitting misaligned actions.
 
 ### `parse_dataset.py`
 

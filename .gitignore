@@ -16,3 +16,5 @@ data/routing_poc/responses.jsonl
 data/routing_poc/big_dataset (Copy)/
 experiments/neural_routing/results/
 data/**/*.npy
+
+*.bak-*

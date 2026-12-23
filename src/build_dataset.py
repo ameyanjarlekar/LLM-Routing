@@ -65,11 +65,12 @@ def call_model(
     messages,
     max_tokens=1024,
     temperature=0.0,
-    max_retries=5,
+    max_retries=1,
 ):
     """
     Call Lumen/OpenAI-compatible endpoint with retries.
     """
+    last_error = None
     for attempt in range(max_retries):
         request_max_tokens = max_tokens * (2 ** attempt)
         try:
@@ -91,6 +92,7 @@ def call_model(
                 }
 
             if not str(content or "").strip():
+                last_error = "empty response"
                 print(
                     f"\n[{model}] returned an empty response on "
                     f"attempt {attempt + 1}/{max_retries}; "
@@ -105,17 +107,19 @@ def call_model(
             }
 
         except Exception as e:
-            wait = min(2 ** attempt, 30)
+            last_error = repr(e)
             print(
                 f"\n[{model}] attempt {attempt + 1}/{max_retries} "
                 f"failed: {repr(e)}"
             )
-            time.sleep(wait)
+            if attempt + 1 < max_retries:
+                time.sleep(min(2 ** attempt, 30))
 
     return {
         "success": False,
         "content": None,
         "usage": None,
+        "error": last_error,
     }
 
 
@@ -413,6 +417,23 @@ def has_valid_response(record):
     )
 
 
+def is_coin_budget_error(error):
+    text = str(error or "").lower()
+    return "coin" in text and any(
+        marker in text
+        for marker in ("budget", "exhaust", "insufficient", "not enough", "depleted", "balance")
+    )
+
+
+def should_retry_failed_response(record, failure_count):
+    # Older response records did not save the exception, so their cause is unknown.
+    return (
+        failure_count == 1
+        or "error" not in record
+        or is_coin_budget_error(record.get("error"))
+    )
+
+
 def recorded_max_tokens(record):
     """Return the token budget stored on a response attempt, if any."""
     value = record.get("initial_max_tokens", record.get("max_tokens"))
@@ -583,8 +604,8 @@ def parse_args():
         "--retry-failed",
         action="store_true",
         help=(
-            "Only retry existing failed responses that have failed exactly "
-            "once. Pairs that have failed more than once are skipped."
+            "Retry failed responses after one failure, coin-budget exhaustion, "
+            "or when an older record has no saved error cause."
         ),
     )
     args = parser.parse_args()
@@ -683,7 +704,9 @@ def main(args=None):
             if has_valid_response(record):
                 continue
             key = (int(record["query_id"]), record.get("model"))
-            if failed_attempt_counts.get(key, 0) != 1:
+            if not should_retry_failed_response(
+                record, failed_attempt_counts.get(key, 0)
+            ):
                 continue
             query_id = int(record["query_id"])
             if query_id in seen_query_ids:
@@ -773,7 +796,12 @@ def main(args=None):
                 if args.retry_failed and cached is None:
                     continue
 
-                if cached and not has_valid_response(cached) and failed_attempts >= 2:
+                if (
+                    cached
+                    and not has_valid_response(cached)
+                    and failed_attempts >= 2
+                    and not should_retry_failed_response(cached, failed_attempts)
+                ):
                     print(
                         f"\nSkipping query {query_id} | {model}: failed "
                         f"{failed_attempts} times already"
@@ -813,6 +841,7 @@ def main(args=None):
                     "response": result["content"],
                     "usage": result["usage"],
                     "success": result["success"],
+                    "error": result.get("error"),
                     "initial_max_tokens": args.initial_max_tokens,
                 }
 
