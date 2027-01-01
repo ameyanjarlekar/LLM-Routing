@@ -1,12 +1,10 @@
 # LLM Routing
 
-This repository contains three related workflows:
+This repository's main workflows are:
 
 1. **Real-model routing POC**: collect responses, judge quality, and run the
    sequential router.
-2. **PRISM alignment judging**: score an existing PRISM JSONL dataset with the
-   resumable Muse judge.
-3. **Neural and synthetic experiments**: compare judged contexts with neural
+2. **Neural and synthetic experiments**: compare judged contexts with neural
    predictions and run the standalone synthetic studies.
 
 ## Paper and scope
@@ -68,7 +66,7 @@ see each data guide for what must be generated locally.
 ```text
 src/                         maintained real-model routing code
 data/
-  prism_alignment_5_models/  PRISM builder, judge, and local JSONL files
+  prism_alignment_5_models/  independent PRISM data utility; not used by routing experiments
   routing_poc/               routing datasets and POC replay artifacts
 experiments/
   neural_routing/            neural predictor and routing comparison
@@ -157,26 +155,6 @@ Rerun the same command after an interruption. Existing responses and judgments
 are reused. At the requested size this can involve up to 44,000 candidate
 calls and a similar number of judge calls; verify the API budget and dataset
 terms before starting.
-
-## PRISM judging
-
-JSONL files under `data/prism_alignment_5_models/` are local. If
-`dataset.jsonl` is missing, generate it first:
-
-```bash
-python data/prism_alignment_5_models/generate_dataset.py
-```
-
-Then judge:
-
-```bash
-export LUMEN_API_KEY="your-lumen-api-key"
-python data/prism_alignment_5_models/judge_dataset.py
-```
-
-The judge reads `data/prism_alignment_5_models/dataset.jsonl` and writes
-`dataset_judged.jsonl`. It flushes each completed record and resumes already
-judged records when rerun.
 
 ## Neural routing experiment
 
