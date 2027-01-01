@@ -1,4 +1,14 @@
-# Personalized LLM Routing
+# Archived documentation checkpoint
+
+This file preserves documentation for superseded root-level scripts. Its
+commands and implementation details may not match the maintained code. Use
+the current [`src/README.md`](../../../src/README.md) and repository
+[`README.md`](../../../README.md) for supported workflows. Do not copy
+machine-specific paths or commands from the historical sections below.
+
+---
+
+# Personalized LLM Routing (historical)
 
 This repository contains two related but distinct workflows:
 
@@ -7,7 +17,9 @@ This repository contains two related but distinct workflows:
 
 The experiment suite does not load the real-model dataset. It simulates its own contexts, model costs, and user feedback; results from it should not be described as measurements of the five APIs used in the data-collection pipeline.
 
-For the configurable command-line workflow, use the copies in `src/` and see [src/README.md](src/README.md). The sections below describe the original root-level pipeline and the independent synthetic experiments.
+For the configurable command-line workflow, use the copies in `src/` and see
+[`src/README.md`](../../../src/README.md). The sections below describe the
+original root-level pipeline and the independent synthetic experiments.
 
 ## 1. Real-Model Data and Routing POC
 
@@ -99,9 +111,14 @@ Query Num/ID    | Model Quality Vector / Scores
 
 ### Step 3: Run the original contextual routing POC
 
-This section applies to the original root-level `compare_llms.py`. The configurable copy under `src/` avoids its machine-specific data path and accepts the model list and compute costs at runtime; see [src/README.md](src/README.md).
+This section applies to the original root-level `compare_llms.py`. The
+configurable copy under `src/` accepts the model list and compute costs at
+runtime; see [`src/README.md`](../../../src/README.md).
 
-Before running `compare_llms.py`, check `DATA_DIR` near the top of the script. It currently points to `/home/ameya-anjarlekar/llm-routing-poc/llm_routing_poc_data`, which may not be this repository's output directory. Change it to the directory containing `parsed_quality_vectors.txt` on your machine. Then run:
+Before running the archived `compare_llms.py`, check `DATA_DIR` near the top
+of the script and point it to the directory containing
+`parsed_quality_vectors.txt`. This archived script has a machine-specific
+data-path default; prefer the configurable implementation in [`src/`](../../../src/).
 
 ```bash
 python compare_llms.py
@@ -119,7 +136,11 @@ The default replay results are written to `llm_routing_poc_data/poc_results/poc_
 
 ### Configurable Shell Workflow
 
-The isolated, configurable copies live in `src/`; the original scripts in the repository root are unchanged. Detailed file descriptions, requirements, argument validation, and output schemas are in [src/README.md](src/README.md). Activate the project environment and invoke the shell runner as follows:
+The isolated, configurable copies live in `src/`; the original scripts in the
+repository root are unchanged. Detailed file descriptions, requirements,
+argument validation, and output schemas are in
+[`src/README.md`](../../../src/README.md). Activate the project environment
+and invoke the shell runner as follows:
 
 ```bash
 conda activate llm_routing

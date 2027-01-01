@@ -2,6 +2,48 @@
 
 This directory contains the maintained dataset builder, score exporter, routing POC, and a Bash script that runs them in order. Older root-level copies live in [`archive/legacy_root_scripts/`](../archive/legacy_root_scripts/).
 
+## Paper relationship and correctness caveats
+
+The research reference is Anjarlekar, Etesami, and Srikant,
+[*Chance-Constrained Personalized LLM Routing with Online Preference
+Learning*](https://arxiv.org/abs/2610.22695) (arXiv:2610.22695v1, 2026;
+[DOI 10.48550/arXiv.2610.22695](https://doi.org/10.48550/arXiv.2610.22695)).
+The router's queue and theoretical `eta`/`rho` calculations correspond to
+Algorithm 1 and Eqs. 19–21. However, `StreamingRouter` uses a linear estimate,
+not the paper's regularized logistic MLE, so it is not an exact implementation
+of that learner. The real-model POC is also not a reproduction of the paper's
+Section 6.3 case study: that case uses 100 WildBench v2 queries and simulates
+binary satisfaction from judged quality vectors, while this pipeline
+generates and judges candidate responses and uses the selected response's
+threshold-based `Y`.
+
+The paper's Theorem 5.4 assumes a known fallback action whose satisfaction
+probability exceeds `1 - epsilon`, as well as other conditions and a
+sufficiently large horizon. **There is no fallback in this router**, so the
+theorem's guarantee does not apply to these POC outputs. Also, the streaming
+runner obtains candidate responses and judgments before selecting a model;
+its normalized model-cost metric is not measured inference savings from
+serving only the selected model.
+
+At the documented `T=100` invocation, `compute_rho(T)` is about `1.48`;
+with `epsilon=0.20`, the queue target `1 - epsilon + rho` is about `2.28`,
+greater than the maximum binary reward `Y=1`. Thus the queue increases even
+after a successful outcome at this horizon. This follows from the paper's
+specified finite-horizon `rho` formula and is not, by itself, evidence of a
+formula mismatch. The shell CLI currently has no option to change its
+multiplier.
+
+The retrospective epsilon sweep also includes `epsilon=0.10`, where
+`xi=(1-nu)/epsilon` is mathematically 1 for the default `nu=0.9`. Floating
+point evaluation currently returns a value just below 1 instead of rejecting
+it, making `compute_eta()` return an enormous step size. Do not interpret the
+`epsilon=0.10` sweep result until this boundary is handled explicitly.
+
+In `poc_epsilon_sweep.csv`, the comparison-to-`epsilon=0.20` fields are also
+left as `NaN` for `epsilon=0.10` and `0.15`: the reference replay is not saved
+until the loop reaches `0.20`. Those fields are incomplete for the two earlier
+settings.
+
 ## Run It
 
 From the repository root, after the setup in the [repository README](../README.md):

@@ -15,6 +15,10 @@ __pycache__/
 data/routing_poc/responses.jsonl
 data/routing_poc/big_dataset (Copy)/
 experiments/neural_routing/results/
+experiments/neural_routing/*.json
+experiments/neural_routing/**/*.json
+experiments/neural_routing/*.npy
+experiments/neural_routing/**/*.npy
 data/**/*.npy
 
 *.bak-*

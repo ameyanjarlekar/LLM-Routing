@@ -20,6 +20,13 @@ HORIZON_VALUES = (100, 200, 500, 750, 1000)
 HORIZON_EPSILON = 0.20
 MULTI_USER_COUNT = 5
 MULTI_USER_EPSILON = 0.30
+MODEL_SELECTION_PALETTE = (
+    "#0072B2",
+    "#E69F00",
+    "#009E73",
+    "#D55E00",
+    "#CC79A7",
+)
 METHOD_LABELS = {
     "ours": "Ours (contextual + safety margin)",
     "global_constrained": "Global constrained (SLARouter-style proxy)",
@@ -473,7 +480,14 @@ def _plot_model_selection_by_epsilon(
         figsize=(11, 7),
         gridspec_kw={"height_ratios": [3, 1.5]},
     )
-    colors = plt.get_cmap("tab20")(np.linspace(0.0, 1.0, len(models)))
+    colors = list(MODEL_SELECTION_PALETTE)
+    if len(models) > len(colors):
+        colors.extend(
+            plt.get_cmap("tab20")(
+                np.linspace(0.0, 1.0, len(models) - len(colors))
+            )
+        )
+    colors = colors[: len(models)]
     bottoms = np.zeros(len(selected), dtype=float)
     for model, color in zip(models, colors, strict=True):
         proportions = np.asarray(
@@ -1322,8 +1336,8 @@ def _run_multi_user_study(
         "theta_scale": theta_scale,
         "feedback_source": (
             "Per-user Bernoulli outcomes generated once from true judged "
-            "contexts with the user's theta; reused for true-judged and "
-            "neural-predicted context comparisons."
+            "contexts with the user's theta; reused across evaluated context "
+            "sources."
         ),
         "epsilon": MULTI_USER_EPSILON,
         "trials": trials,
@@ -1371,6 +1385,7 @@ def run_empirical_studies(
     trials: int = 100,
     horizon_only: bool = False,
     multi_user_only: bool = False,
+    neural_predicted_only: bool = False,
 ) -> None:
     """Compare online policies on judged rewards for the held-out prompt IDs."""
     if trials < 1:
@@ -1551,8 +1566,12 @@ def run_empirical_studies(
     all_ablation_trials: list[dict[str, Any]] = []
     all_ablation_summary: list[dict[str, Any]] = []
     study_contexts = (
-        ("true_judged", judged_contexts),
-        ("neural_predicted", predicted_contexts),
+        (("neural_predicted", predicted_contexts),)
+        if neural_predicted_only
+        else (
+            ("true_judged", judged_contexts),
+            ("neural_predicted", predicted_contexts),
+        )
     )
     if not horizon_only:
         for index, (source, contexts) in enumerate(study_contexts):
@@ -1636,6 +1655,7 @@ def run_empirical_studies(
         "test_prompt_ids": test_prompt_ids,
         "models": models,
         "horizon_only": horizon_only,
+        "neural_predicted_only": neural_predicted_only,
         "evaluated_context_sources": [source for source, _ in study_contexts],
         "plots": plot_names,
         "estimated_compute_values": estimated_compute,

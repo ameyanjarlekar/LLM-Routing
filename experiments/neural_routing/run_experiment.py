@@ -48,7 +48,7 @@ METRICS = [
     "satisfaction",
 ]
 QUALITY_DIMENSIONS = 6
-DEFAULT_THETA_SCALE = 5.0
+DEFAULT_THETA_SCALE = 3.0
 
 # These are intentionally explicit estimates because the repository has no
 # authoritative 11-model compute table. Edit with measured values if available.
@@ -71,20 +71,32 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument(
+    cleaning_group = parser.add_mutually_exclusive_group()
+    cleaning_group.add_argument(
         "--no-cleaning",
+        dest="no_cleaning",
         action="store_true",
         help=(
             "Keep selected judged pairs even when responses are empty or "
-            "judge metrics are all zero. Structural fields are still required."
+            "judge metrics are all zero (the default). Structural fields are "
+            "still required."
         ),
     )
+    cleaning_group.add_argument(
+        "--cleaning",
+        dest="no_cleaning",
+        action="store_false",
+        help="Exclude empty, invalid, and all-zero judged pairs.",
+    )
+    parser.set_defaults(no_cleaning=True)
     parser.add_argument(
         "--paper-studies",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help=(
-            "Run the notebook's algorithm comparison and ablation studies "
-            "on the held-out prompts using recorded judge outcomes."
+            "Run algorithm comparisons and ablations on held-out judged "
+            "contexts with simulated Bernoulli rewards (default; use "
+            "--no-paper-studies to disable)."
         ),
     )
     parser.add_argument(
@@ -107,7 +119,7 @@ def parse_args() -> argparse.Namespace:
         "--study-trials",
         type=int,
         default=100,
-        help="Randomized query-order replays per paper-study setting.",
+        help="Randomized query-order replays per paper-study setting (default: 100).",
     )
     parser.add_argument(
         "--models",
@@ -117,8 +129,26 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--test-prompts",
         type=int,
-        default=None,
-        help="Number of prompt IDs reserved for routing evaluation.",
+        default=1000,
+        help="Number of prompt IDs reserved for routing evaluation (default: 1000).",
+    )
+    parser.add_argument(
+        "--validation-prompts",
+        type=int,
+        default=1000,
+        help=(
+            "Number of prompt IDs reserved for validation, or used to "
+            "reproduce a cached prediction run's split (default: 1000; use 0 "
+            "to disable the separate validation split)."
+        ),
+    )
+    parser.add_argument(
+        "--neural-predicted-only",
+        action="store_true",
+        help=(
+            "Run paper-study policies and ablations only with neural-predicted "
+            "contexts; judged contexts still generate shared feedback."
+        ),
     )
     parser.add_argument("--encoder", default="all-MiniLM-L6-v2")
     parser.add_argument("--seed", type=int, default=20241103)
@@ -128,10 +158,15 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_THETA_SCALE,
         help=(
             "Scale applied to the unit-norm THETA_STAR when generating "
-            "Bernoulli outcomes; default is 5.0."
+            "Bernoulli outcomes; default is 3.0."
         ),
     )
-    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=100,
+        help="Neural training epochs (default: 100).",
+    )
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--hidden-size", type=int, default=128)
@@ -159,6 +194,17 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Train on all training prompts for --epochs and use the final "
             "epoch; skip cross-validation and validation."
+        ),
+    )
+    parser.add_argument(
+        "--last-epoch",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Use the model after the final --epochs epoch (default for "
+            "training); --no-last-epoch selects the cross-validation epoch. "
+            "Disabled by default with --train-without-validation or "
+            "--no-train-model."
         ),
     )
     parser.add_argument(
@@ -193,7 +239,14 @@ def parse_args() -> argparse.Namespace:
         help="Multiplier applied to alpha_scale; default preserves current behavior.",
     )
     args = parser.parse_args()
+    if args.last_epoch is None:
+        args.last_epoch = args.train_model and not args.train_without_validation
     if args.horizon_only or args.multi_user_only:
+        if not args.paper_studies:
+            parser.error(
+                "--horizon-only/--multi-user-only cannot be combined with "
+                "--no-paper-studies."
+            )
         args.paper_studies = True
     args.models = [model.strip() for model in args.models.split(",")]
     if not args.models or any(not model for model in args.models):
@@ -202,8 +255,23 @@ def parse_args() -> argparse.Namespace:
         parser.error("--models must not contain duplicates.")
     if args.test_prompts is not None and args.test_prompts < 1:
         parser.error("--test-prompts must be greater than zero.")
+    if args.validation_prompts < 0:
+        parser.error("--validation-prompts must be non-negative.")
+    if args.validation_prompts and args.train_without_validation:
+        parser.error(
+            "--validation-prompts cannot be combined with "
+            "--train-without-validation."
+        )
+    if args.last_epoch and args.train_without_validation:
+        parser.error(
+            "--last-epoch cannot be combined with --train-without-validation."
+        )
+    if args.last_epoch and not args.train_model:
+        parser.error("--last-epoch requires model training.")
     if args.study_trials < 1:
         parser.error("--study-trials must be greater than zero.")
+    if args.neural_predicted_only and not args.paper_studies:
+        parser.error("--neural-predicted-only requires --paper-studies.")
     if args.horizon_only and args.multi_user_only:
         parser.error("--horizon-only and --multi-user-only cannot be combined.")
     if not math.isfinite(args.theta_scale) or args.theta_scale < 0.0:
@@ -330,7 +398,7 @@ def validate_dataset(
 def complete_prompt_ids(
     records: list[dict[str, Any]], models: list[str]
 ) -> list[int]:
-    """Return prompts with one clean pair for every routing action."""
+    """Return prompts with one record for every selected routing action."""
     grouped: dict[int, set[str]] = {}
     for record in records:
         grouped.setdefault(int(record["query_id"]), set()).add(record["model"])
@@ -342,18 +410,32 @@ def complete_prompt_ids(
 
 
 def split_prompt_ids(
-    prompt_ids: list[int], seed: int, test_prompt_count: int | None = None
-) -> tuple[list[int], list[int]]:
+    prompt_ids: list[int],
+    seed: int,
+    test_prompt_count: int | None = None,
+    validation_prompt_count: int = 0,
+) -> tuple[list[int], list[int], list[int]]:
     shuffled = np.asarray(prompt_ids, dtype=int).copy()
     np.random.default_rng(seed).shuffle(shuffled)
     if test_prompt_count is None:
         test_prompt_count = len(shuffled) // 2
-    if test_prompt_count >= len(shuffled):
+    if validation_prompt_count < 0:
+        raise ValueError("validation_prompt_count must be non-negative.")
+    if (
+        test_prompt_count < 0
+        or test_prompt_count + validation_prompt_count >= len(shuffled)
+    ):
         raise ValueError(
-            f"--test-prompts must be less than the number of prompts ({len(shuffled)})."
+            "The requested train/validation/test split must leave at least "
+            f"one training prompt from {len(shuffled)} available prompts."
         )
-    split = len(shuffled) - test_prompt_count
-    return sorted(shuffled[:split].tolist()), sorted(shuffled[split:].tolist())
+    test_start = len(shuffled) - test_prompt_count
+    validation_start = test_start - validation_prompt_count
+    return (
+        sorted(shuffled[:validation_start].tolist()),
+        sorted(shuffled[validation_start:test_start].tolist()),
+        sorted(shuffled[test_start:].tolist()),
+    )
 
 
 def make_features(
@@ -490,6 +572,60 @@ def write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+
+
+def write_test_prediction_errors(
+    predictions: np.ndarray,
+    targets: np.ndarray,
+    model_indices: np.ndarray,
+    test_row_indices: np.ndarray,
+    models: list[str],
+    output_dir: Path,
+) -> list[dict[str, Any]]:
+    feature_metrics = METRICS[:QUALITY_DIMENSIONS]
+    rows = []
+    for model_index, model in enumerate(models):
+        selected_rows = test_row_indices[
+            model_indices[test_row_indices] == model_index
+        ]
+        errors = predictions[selected_rows] - targets[selected_rows]
+        for metric_index, metric in enumerate(feature_metrics):
+            metric_errors = errors[:, metric_index]
+            rows.append(
+                {
+                    "model": model,
+                    "metric": metric,
+                    "mae": float(np.mean(np.abs(metric_errors))),
+                    "rmse": float(np.sqrt(np.mean(metric_errors**2))),
+                }
+            )
+    write_rows(output_dir / "test_prediction_errors.csv", rows)
+
+    metric_positions = np.arange(len(feature_metrics))
+    bar_width = 0.8 / len(models)
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5), sharex=True)
+    for model_index, model in enumerate(models):
+        start = model_index * len(feature_metrics)
+        model_rows = rows[start:start + len(feature_metrics)]
+        offset = (model_index - (len(models) - 1) / 2) * bar_width
+        for axis, metric in zip(axes, ("mae", "rmse"), strict=True):
+            axis.bar(
+                metric_positions + offset,
+                [row[metric] for row in model_rows],
+                width=bar_width,
+                label=model,
+            )
+            axis.set_title(metric.upper())
+            axis.set_ylabel("Prediction error")
+            axis.grid(axis="y", alpha=0.25)
+    for axis in axes:
+        axis.set_xticks(metric_positions, feature_metrics, rotation=30, ha="right")
+        axis.legend(fontsize="small")
+    fig.suptitle("Neural prediction error on held-out test prompts")
+    fig.tight_layout()
+    fig.savefig(output_dir / "test_prediction_error_by_metric.png", dpi=160)
+    plt.close(fig)
+    return rows
 
 
 def route(
@@ -1100,6 +1236,7 @@ def run_paper_studies_with_predictions(
         trials=args.study_trials,
         horizon_only=args.horizon_only,
         multi_user_only=args.multi_user_only,
+        neural_predicted_only=args.neural_predicted_only,
     )
 
 
@@ -1109,6 +1246,7 @@ def run_cached_routing(
     models: list[str],
     prompt_ids: list[int],
     train_prompts: list[int],
+    validation_prompts: list[int],
     test_prompts: list[int],
     routing_test_prompts: list[int],
 ) -> None:
@@ -1119,6 +1257,36 @@ def run_cached_routing(
             f"Cached predictions not found at {prediction_path}. "
             "Run once with --train-model or pass --predictions."
         )
+    cached_split_path = prediction_path.with_name("data_split.json")
+    cached_split = {}
+    if cached_split_path.exists():
+        with cached_split_path.open(encoding="utf-8") as stream:
+            cached_split = json.load(stream)
+        if (
+            cached_split.get("test_prompt_ids") is not None
+            and cached_split["test_prompt_ids"] != test_prompts
+        ):
+            raise ValueError(
+                "Cached prediction test prompt IDs do not match the requested "
+                "seed and split sizes."
+            )
+    cached_models = cached_split.get("models")
+    cached_study_config_path = (
+        prediction_path.parent / "paper_studies" / "empirical_studies_config.json"
+    )
+    if cached_models is None and cached_study_config_path.exists():
+        with cached_study_config_path.open(encoding="utf-8") as stream:
+            cached_models = json.load(stream).get("models")
+    if cached_models is not None and cached_models != models:
+        raise ValueError(
+            "Cached prediction model order does not match --models."
+        )
+    cached_epoch_selection = cached_split.get("epoch_selection")
+    if (
+        cached_epoch_selection is None
+        and prediction_path.with_name("cross_validation_summary.csv").exists()
+    ):
+        cached_epoch_selection = "median_best_epoch_from_cross_validation"
     cached_predictions = np.asarray(np.load(prediction_path), dtype=np.float32)
     test_records = [
         record for record in records if int(record["query_id"]) in set(test_prompts)
@@ -1129,7 +1297,43 @@ def run_cached_routing(
             f"({len(test_records)}, {len(METRICS)}), got "
             f"{cached_predictions.shape}."
         )
+    split_metadata = {
+        "seed": args.seed,
+        "sampling": "random prompt-level permutation via numpy.default_rng(seed)",
+        "complete_prompt_population": len(train_prompts)
+        + len(validation_prompts)
+        + len(test_prompts),
+        "train_prompt_ids": train_prompts,
+        "validation_prompt_ids": validation_prompts,
+        "test_prompt_ids": test_prompts,
+        "models": models,
+        "prediction_source": str(prediction_path),
+        "epoch_selection": cached_epoch_selection,
+    }
+    with (args.output_dir / "data_split.json").open(
+        "w", encoding="utf-8"
+    ) as stream:
+        json.dump(split_metadata, stream, indent=2)
     if args.paper_studies:
+        cached_targets = np.asarray(
+            [
+                [record["judge_metrics"][metric] for metric in METRICS]
+                for record in test_records
+            ],
+            dtype=np.float32,
+        )
+        cached_model_indices = np.asarray(
+            [models.index(record["model"]) for record in test_records],
+            dtype=int,
+        )
+        write_test_prediction_errors(
+            cached_predictions,
+            cached_targets,
+            cached_model_indices,
+            np.arange(len(test_records)),
+            models,
+            args.output_dir,
+        )
         run_paper_studies_with_predictions(
             args,
             records,
@@ -1316,14 +1520,14 @@ def main() -> None:
     selected_models = set(args.models)
     prompt_ids = load_prompt_ids(args.dataset, selected_models)
     records = load_records(args.dataset, selected_models, clean=not args.no_cleaning)
-    models, clean_prompt_ids = validate_dataset(records, args.models)
-    raw_train_prompts, test_prompts = split_prompt_ids(
-        prompt_ids, args.seed, args.test_prompts
+    models, _ = validate_dataset(records, args.models)
+    complete_prompt_population = complete_prompt_ids(records, models)
+    train_prompts, validation_prompts, test_prompts = split_prompt_ids(
+        complete_prompt_population,
+        args.seed,
+        args.test_prompts,
+        args.validation_prompts,
     )
-    clean_prompt_set = set(clean_prompt_ids)
-    train_prompts = [
-        prompt_id for prompt_id in raw_train_prompts if prompt_id in clean_prompt_set
-    ]
     routing_test_prompts = [
         prompt_id
         for prompt_id in test_prompts
@@ -1331,20 +1535,23 @@ def main() -> None:
     ]
     if not routing_test_prompts:
         raise ValueError(
-            "The held-out prompts contain no complete six-model groups for "
+            "The held-out prompts contain no complete selected-model groups for "
             "routing evaluation."
         )
-    train_set = set(train_prompts)
     test_set = set(test_prompts)
-    train_records = [record for record in records if record["query_id"] in train_set]
     test_records = [record for record in records if record["query_id"] in test_set]
 
-    print(f"Loaded {len(prompt_ids)} prompts and {len(models)} models.")
-    print(f"Random split: {len(train_prompts)} train prompts, {len(test_prompts)} test prompts.")
+    print(
+        f"Loaded {len(prompt_ids)} source prompts and {len(models)} models; "
+        f"{len(complete_prompt_population)} prompts have every selected model."
+    )
+    print(
+        f"Random split: {len(train_prompts)} train, "
+        f"{len(validation_prompts)} validation, {len(test_prompts)} test prompts."
+    )
     print(
         f"Routing evaluation uses {len(routing_test_prompts)} held-out prompts "
-        "with all selected models; clean pairs from incomplete prompts remain "
-        "in training and prediction metrics."
+        "with all selected models."
     )
     print(f"Models: {', '.join(models)}")
     if not args.train_model:
@@ -1354,6 +1561,7 @@ def main() -> None:
             models,
             prompt_ids,
             train_prompts,
+            validation_prompts,
             test_prompts,
             routing_test_prompts,
         )
@@ -1386,6 +1594,9 @@ def main() -> None:
         records, embeddings, models
     )
     train_row_indices = np.flatnonzero(np.isin(query_ids, train_prompts))
+    validation_row_indices = np.flatnonzero(
+        np.isin(query_ids, validation_prompts)
+    )
     test_row_indices = np.flatnonzero(np.isin(query_ids, test_prompts))
 
     if args.train_without_validation:
@@ -1402,6 +1613,21 @@ def main() -> None:
             epochs=args.epochs,
         )
         final_epochs = args.epochs
+    elif args.last_epoch:
+        print(
+            f"Using the last epoch: training on all {len(train_prompts)} "
+            f"training prompts for {args.epochs} epochs."
+        )
+        torch.manual_seed(args.seed + 10000)
+        final_model, final_history = train_model(
+            features,
+            targets,
+            train_row_indices,
+            validation_row_indices if validation_prompts else None,
+            args,
+            epochs=args.epochs,
+        )
+        final_epochs = args.epochs
     else:
         rng = np.random.default_rng(args.seed)
         fold_prompt_ids = np.asarray(train_prompts)
@@ -1409,13 +1635,23 @@ def main() -> None:
         folds = np.array_split(fold_prompt_ids, args.cv_folds)
         cv_history = []
         fold_summary = []
-        for fold, validation_prompts_array in enumerate(folds, 1):
-            validation_prompts = set(validation_prompts_array.tolist())
+        for fold, fold_validation_prompts_array in enumerate(folds, 1):
+            fold_validation_prompts = set(
+                fold_validation_prompts_array.tolist()
+            )
             validation_rows = np.asarray(
-                [index for index in train_row_indices if query_ids[index] in validation_prompts]
+                [
+                    index
+                    for index in train_row_indices
+                    if query_ids[index] in fold_validation_prompts
+                ]
             )
             fold_train_rows = np.asarray(
-                [index for index in train_row_indices if query_ids[index] not in validation_prompts]
+                [
+                    index
+                    for index in train_row_indices
+                    if query_ids[index] not in fold_validation_prompts
+                ]
             )
             model, history = train_model(
                 features, targets, fold_train_rows, validation_rows, args
@@ -1450,13 +1686,26 @@ def main() -> None:
         )
 
         final_epochs = max(1, int(np.median([row["best_epoch"] for row in fold_summary])))
-        final_validation_prompts = set(train_prompts[::10])
-        final_validation_rows = np.asarray(
-            [index for index in train_row_indices if query_ids[index] in final_validation_prompts]
-        )
-        final_train_rows = np.asarray(
-            [index for index in train_row_indices if query_ids[index] not in final_validation_prompts]
-        )
+        if validation_prompts:
+            final_validation_rows = validation_row_indices
+            final_train_rows = train_row_indices
+        else:
+            final_validation_prompts = set(train_prompts[::10])
+            final_validation_rows = np.asarray(
+                [
+                    index
+                    for index in train_row_indices
+                    if query_ids[index] in final_validation_prompts
+                ]
+            )
+            final_train_rows = np.asarray(
+                [
+                    index
+                    for index in train_row_indices
+                    if query_ids[index] not in final_validation_prompts
+                ]
+            )
+        torch.manual_seed(args.seed + 10000)
         final_model, final_history = train_model(
             features,
             targets,
@@ -1472,19 +1721,38 @@ def main() -> None:
     with torch.no_grad():
         predictions = final_model(torch.from_numpy(features)).numpy()
     per_model_train_metrics = {}
+    per_model_validation_metrics = {}
     per_model_test_metrics = {}
     for model_index, model in enumerate(models):
         model_train_rows = train_row_indices[
             model_indices[train_row_indices] == model_index
         ]
+        model_validation_rows = validation_row_indices[
+            model_indices[validation_row_indices] == model_index
+        ]
         model_test_rows = test_row_indices[
             model_indices[test_row_indices] == model_index
         ]
         train_errors = predictions[model_train_rows] - targets[model_train_rows]
+        validation_errors = (
+            predictions[model_validation_rows] - targets[model_validation_rows]
+        )
         errors = predictions[model_test_rows] - targets[model_test_rows]
         per_model_train_metrics[model] = {
             "mse": float(np.mean(train_errors**2)),
             "mae": float(np.mean(np.abs(train_errors))),
+        }
+        per_model_validation_metrics[model] = {
+            "mse": (
+                float(np.mean(validation_errors**2))
+                if len(validation_errors)
+                else None
+            ),
+            "mae": (
+                float(np.mean(np.abs(validation_errors)))
+                if len(validation_errors)
+                else None
+            ),
         }
         per_model_test_metrics[model] = {
             "mse": float(np.mean(errors**2)),
@@ -1500,7 +1768,50 @@ def main() -> None:
             f"MSE={per_model_test_metrics[model]['mse']:.6f}, "
             f"MAE={per_model_test_metrics[model]['mae']:.6f}"
         )
+    test_prediction_error_rows = write_test_prediction_errors(
+        predictions,
+        targets,
+        model_indices,
+        test_row_indices,
+        models,
+        args.output_dir,
+    )
+    with (args.output_dir / "prediction_metrics.json").open(
+        "w", encoding="utf-8"
+    ) as stream:
+        json.dump(
+            {
+                "train_by_model": per_model_train_metrics,
+                "validation_by_model": per_model_validation_metrics,
+                "test_by_model": per_model_test_metrics,
+                "test_by_model_and_routing_feature": test_prediction_error_rows,
+            },
+            stream,
+            indent=2,
+        )
     np.save(args.output_dir / "test_predictions.npy", predictions[test_row_indices])
+    with (args.output_dir / "data_split.json").open(
+        "w", encoding="utf-8"
+    ) as stream:
+        json.dump(
+            {
+                "seed": args.seed,
+                "sampling": "random prompt-level permutation via numpy.default_rng(seed)",
+                "complete_prompt_population": len(complete_prompt_population),
+                "models": models,
+                "epoch_selection": (
+                    "last_epoch"
+                    if args.last_epoch or args.train_without_validation
+                    else "median_best_epoch_from_cross_validation"
+                ),
+                "training_epochs": final_epochs,
+                "train_prompt_ids": train_prompts,
+                "validation_prompt_ids": validation_prompts,
+                "test_prompt_ids": test_prompts,
+            },
+            stream,
+            indent=2,
+        )
     if args.paper_studies:
         run_paper_studies_with_predictions(
             args,
@@ -1625,6 +1936,8 @@ def main() -> None:
             np.mean(np.abs(predictions[test_row_indices] - targets[test_row_indices]))
         ),
         "neural_prediction_test_metrics_by_model": per_model_test_metrics,
+        "neural_prediction_validation_metrics_by_model": per_model_validation_metrics,
+        "neural_prediction_test_errors_by_model_and_metric": test_prediction_error_rows,
         "neural_prediction_train_mse": float(
             np.mean((predictions[train_row_indices] - targets[train_row_indices]) ** 2)
         ),
@@ -1644,12 +1957,21 @@ def main() -> None:
                 "no_cleaning": args.no_cleaning,
                 "seed": args.seed,
                 "train_prompts": len(train_prompts),
+                "validation_prompts": len(validation_prompts),
                 "test_prompts": len(test_prompts),
+                "train_prompt_ids": train_prompts,
+                "validation_prompt_ids": validation_prompts,
+                "test_prompt_ids": test_prompts,
                 "paper_studies": args.paper_studies,
                 "paper_study_trials": args.study_trials if args.paper_studies else None,
                 "cv_folds": args.cv_folds,
                 "train_without_validation": args.train_without_validation,
                 "training_epochs": final_epochs,
+                "epoch_selection": (
+                    "last_epoch"
+                    if args.last_epoch or args.train_without_validation
+                    else "median_best_epoch_from_cross_validation"
+                ),
                 "encoder": args.encoder,
                 "embedding_input": "prompt only",
                 "models": models,
