@@ -223,8 +223,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--eta-multiplier",
         type=float,
-        default=1.0 / 2.0,
-        help="Multiplier applied to theoretical eta; defaults to one-half of the theoretical value.",
+        default=1.0,
+        help="Multiplier applied to theoretical eta; defaults to the theoretical value.",
     )
     parser.add_argument(
         "--rho-multiplier",

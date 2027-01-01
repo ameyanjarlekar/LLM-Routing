@@ -173,8 +173,10 @@ contexts. Use
 comparison. The default output location, if `--output-dir` is omitted, is
 `src/neural_routing_experiment/results`.
 
-The CLI defaults to `rho_multiplier=1.0`; use `--rho-multiplier` to explore
-other safety-margin scales.
+The neural runner defaults to `eta_multiplier=1.0` and
+`rho_multiplier=1.0`; use the multiplier options to explore other scales.
+The synthetic suite uses the same eta/rho formulas and defaults both
+multipliers to `1.0`.
 
 To skip training and reuse cached predictions:
 

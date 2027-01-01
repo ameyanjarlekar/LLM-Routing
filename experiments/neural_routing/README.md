@@ -23,8 +23,8 @@ python experiments/neural_routing/run_experiment.py `
 The five-model list matches the no-Gemma runs in this repository. Use a
 different list only when every selected model has judged records in the input.
 The dataset must also provide an estimated compute value for every selected
-model. The CLI defaults to `rho_multiplier=1.0` and
-`eta_multiplier=0.5`; see
+model. The CLI defaults to `eta_multiplier=1.0` and
+`rho_multiplier=1.0`; see
 [the parameter discussion below](#defaults-and-theory-sensitive-parameters)
 before interpreting finite-horizon results.
 
@@ -252,7 +252,7 @@ definitions; each run's configuration file records its definition.
 ## Defaults and theory-sensitive parameters
 
 Other relevant defaults are 100 randomized replays per study setting,
-`eta_multiplier=0.5`, `rho_multiplier=1.0`, `alpha_scale=0.005`, and
+`eta_multiplier=1.0`, `rho_multiplier=1.0`, `alpha_scale=0.005`, and
 `alpha_scale_multiplier=1.0`. The router uses `epsilon=0.20`, `delta=0.05`,
 `nu=0.9`, and `beta=1.0` in its direct default configuration. The study
 epsilon/horizon sweeps listed above override epsilon for each setting. The
@@ -261,8 +261,8 @@ code computes `eta = eta_multiplier * C_eta / sqrt(T)` and
 `1/sqrt(T)` forms in Eq. 21. The formula implementations are in
 [`src/compare_llms.py`](../../src/compare_llms.py).
 
-The defaults are `eta_multiplier=0.5` and `rho_multiplier=1.0`, and each run's
-configuration records their values. Use `--eta-multiplier` and
+The defaults are `eta_multiplier=1.0` and `rho_multiplier=1.0`, and each
+run's configuration records their values. Use `--eta-multiplier` and
 `--rho-multiplier` to explore other scales; for example,
 `--rho-multiplier 0.03` runs a smaller safety-margin setting. The `nu=0.9`
 value is used in the step-size formula. Here `rho` denotes the queue-update

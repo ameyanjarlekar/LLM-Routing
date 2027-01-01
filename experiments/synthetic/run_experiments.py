@@ -29,6 +29,7 @@
 # ================================================================
 
 import math
+import sys
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,15 @@ from scipy.optimize import minimize
 from scipy.special import expit
 from scipy.stats import beta as beta_dist
 from scipy.stats import t as student_t
+
+SRC_DIR = Path(__file__).resolve().parents[2] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from compare_llms import (
+    compute_eta as neural_compute_eta,
+    compute_rho as neural_compute_rho,
+)
 
 
 warnings.filterwarnings(
@@ -92,14 +102,12 @@ SEED = 12345
 
 
 # ------------------------------------------------
-# Reference horizon / hyperparameters
+# Algorithm parameter scaling
 # ------------------------------------------------
 
-REFERENCE_T = 100
+ETA_MULTIPLIER = 1.0
 
-REFERENCE_ETA = 0.5
-
-REFERENCE_RHO = 0.15
+RHO_MULTIPLIER = 1.0
 
 FROZEN_ALPHA_SCALE = 0.005
 
@@ -243,35 +251,25 @@ def unit(x):
     return x / norm
 
 
-def horizon_scale(T_value):
-    """
-    sqrt(T0 / T)
-    """
-
-    return math.sqrt(
-        REFERENCE_T / T_value
+def horizon_eta(
+    T_value,
+    epsilon=MAIN_EPSILON,
+    delta=MAIN_DELTA,
+):
+    return ETA_MULTIPLIER * neural_compute_eta(
+        T_value,
+        epsilon=epsilon,
+        delta=delta,
     )
 
 
-def horizon_eta(T_value):
-    """
-    eta_T = eta_100 * sqrt(100/T)
-    """
-
-    return (
-        REFERENCE_ETA
-        * horizon_scale(T_value)
-    )
-
-
-def horizon_rho(T_value):
-    """
-    rho_T = rho_100 * sqrt(100/T)
-    """
-
-    return (
-        REFERENCE_RHO
-        * horizon_scale(T_value)
+def horizon_rho(
+    T_value,
+    delta=MAIN_DELTA,
+):
+    return RHO_MULTIPLIER * neural_compute_rho(
+        T_value,
+        delta=delta,
     )
 
 
@@ -811,13 +809,17 @@ def run_trial(
     )
 
     eta = (
-        horizon_eta(T_run)
+        horizon_eta(
+            T_run,
+            epsilon=config.epsilon,
+            delta=config.delta,
+        )
         if config.eta is None
         else config.eta
     )
 
     rho = (
-        horizon_rho(T_run)
+        horizon_rho(T_run, delta=config.delta)
         if config.rho is None
         else config.rho
     )
@@ -1920,7 +1922,6 @@ def experiment_epsilon():
     )
 
     epsilon_values = [
-        0.10,
         0.15,
         0.20,
         0.25,
@@ -5707,19 +5708,15 @@ print(
 )
 
 print(
-    "\nReference protocol:"
+    "\nAlgorithm parameter multipliers:"
 )
 
 print(
-    f"Reference T       = {REFERENCE_T}"
+    f"eta multiplier    = {ETA_MULTIPLIER}"
 )
 
 print(
-    f"Reference eta     = {REFERENCE_ETA}"
-)
-
-print(
-    f"Reference rho     = {REFERENCE_RHO}"
+    f"rho multiplier    = {RHO_MULTIPLIER}"
 )
 
 print(

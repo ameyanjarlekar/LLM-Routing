@@ -37,14 +37,13 @@ specified in code, the suite can compare policies with known reward
 probabilities and oracle policies. It is a controlled algorithm test, not a
 measurement of real model quality, latency, or billing cost.
 
-The protocol constants near the top of
-[`run_experiments.py`](./run_experiments.py) include `REFERENCE_T=100`,
-`REFERENCE_ETA=0.5`, `REFERENCE_RHO=0.15`, and
-`FROZEN_ALPHA_SCALE=0.005`. The run prints the horizon-scaled values and the
-theoretical `rho_max*` reference. These constants describe this synthetic
-protocol; they are not automatically the defaults for the judged-data neural
-runner. See the [neural routing guide](../neural_routing/README.md) for that
-runner's distinct defaults and data assumptions.
+The synthetic runner uses the same `compute_eta` and `compute_rho` functions
+as the neural router. Both parameter multipliers default to `1.0`; eta uses
+the configured horizon, epsilon, delta, and `nu=0.9`, while rho uses the
+horizon and delta. The epsilon sweep covers `0.15`, `0.20`, `0.25`, and
+`0.30`. The run prints the computed eta/rho values and the `rho_max*`
+reference. `FROZEN_ALPHA_SCALE=0.005` remains the confidence-scale setting
+for this synthetic suite.
 
 ## Why each experiment exists
 
