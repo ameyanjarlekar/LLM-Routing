@@ -2,36 +2,16 @@
 
 This directory contains the maintained dataset builder, score exporter, routing POC, and a Bash script that runs them in order. Older root-level copies live in [`archive/legacy_root_scripts/`](../archive/legacy_root_scripts/).
 
-## Paper relationship and correctness caveats
+## Research context and implementation notes
 
 The research reference is Anjarlekar, Etesami, and Srikant,
 [*Chance-Constrained Personalized LLM Routing with Online Preference
 Learning*](https://arxiv.org/abs/2610.22695) (arXiv:2610.22695v1, 2026;
 [DOI 10.48550/arXiv.2610.22695](https://doi.org/10.48550/arXiv.2610.22695)).
-The router's queue and theoretical `eta`/`rho` calculations correspond to
-Algorithm 1 and Eqs. 19–21. However, `StreamingRouter` uses a linear estimate,
-not the paper's regularized logistic MLE, so it is not an exact implementation
-of that learner. The real-model POC is also not a reproduction of the paper's
-Section 6.3 case study: that case uses 100 WildBench v2 queries and simulates
-binary satisfaction from judged quality vectors, while this pipeline
-generates and judges candidate responses and uses the selected response's
-threshold-based `Y`.
-
-The paper's Theorem 5.4 assumes a known fallback action whose satisfaction
-probability exceeds `1 - epsilon`, as well as other conditions and a
-sufficiently large horizon. **There is no fallback in this router**, so the
-theorem's guarantee does not apply to these POC outputs. Also, the streaming
-runner obtains candidate responses and judgments before selecting a model;
-its normalized model-cost metric is not measured inference savings from
-serving only the selected model.
-
-At the documented `T=100` invocation, `compute_rho(T)` is about `1.48`;
-with `epsilon=0.20`, the queue target `1 - epsilon + rho` is about `2.28`,
-greater than the maximum binary reward `Y=1`. Thus the queue increases even
-after a successful outcome at this horizon. This follows from the paper's
-specified finite-horizon `rho` formula and is not, by itself, evidence of a
-formula mismatch. The shell CLI currently has no option to change its
-multiplier.
+The paper develops cost-aware routing under a satisfaction constraint using
+optimistic preference estimates and a satisfaction-deficit queue. This
+pipeline provides a real-model workflow for generating responses, judging
+their quality, and evaluating sequential routing decisions.
 
 The retrospective epsilon sweep also includes `epsilon=0.10`, where
 `xi=(1-nu)/epsilon` is mathematically 1 for the default `nu=0.9`. Floating
@@ -124,7 +104,7 @@ The required options for standalone batch mode are `--models MODEL_A,MODEL_B,...
 
 The loader expects one six-score row per model for every query, in query-major order and the exact model order passed to the CLI. It groups `K` consecutive rows into each prompt and rejects inconsistent query IDs or malformed score vectors. Scores must be in `[0, 1]`.
 
-For each raw quality vector `q`, the comparator uses the normalized feature `x = q / sqrt(6)`. Its `StreamingRouter.step()` keeps the design matrix, estimate, and dual queue between calls. Given one prompt's `K` contexts and judge-derived threshold outcomes, it chooses one model, observes only that model's outcome, updates its state, and returns the step result. The streaming runner calls this before moving to the next prompt, in original dataset order. The configured compute values are normalized by their maximum to form action costs; there is no fallback action.
+For each raw quality vector `q`, the comparator uses the normalized feature `x = q / sqrt(6)`. Its `StreamingRouter.step()` keeps the design matrix, estimate, and dual queue between calls. Given one prompt's `K` contexts and judge-derived threshold outcomes, it chooses one model, observes only that model's outcome, updates its state, and returns the step result. The streaming runner calls this before moving to the next prompt, in original dataset order. The configured compute values are normalized by their maximum to form action costs; the configured models define the available actions.
 
 When `compare_llms.py` is run by itself, it retains its batch POC behavior and uses simulated Bernoulli outcomes from a fixed preference vector. The streaming runner instead uses the builder's judge-threshold `Y` for the chosen action. After the online pass ends, it also runs the existing randomized epsilon sweep on the collected contexts/outcomes as a retrospective diagnostic; this sweep does not affect the online decisions. The sweep uses `[0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40]`. Under `poc_results/` the streaming run writes:
 

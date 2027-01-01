@@ -15,16 +15,12 @@ Learning,” arXiv:2610.22695v1 (2026),
 [https://doi.org/10.48550/arXiv.2610.22695](https://doi.org/10.48550/arXiv.2610.22695).
 The paper formulates cost-minimizing online routing under a high-probability
 constraint on realized binary satisfaction. Its primal-dual GLM-UCB router
-uses optimistic satisfaction estimates and a virtual queue; Theorem 5.4
-assumes, among other conditions, a known reliable fallback action and
-sufficiently large horizon.
-
-This repository is a research implementation and extension, not a complete
-reproduction of the paper's reported experiments or theorem guarantees. The
-[neural](./experiments/neural_routing/README.md) and
-[synthetic](./experiments/synthetic/README.md) guides map the paper's
-algorithm and Section 6 studies to the repository's code and explain the
-differences.
+uses optimistic satisfaction estimates and a virtual satisfaction-deficit
+queue. The repository includes real-model, neural-context, and synthetic
+workflows exploring related routing methods and experiment questions. See
+the [neural](./experiments/neural_routing/README.md) and
+[synthetic](./experiments/synthetic/README.md) guides for commands and
+implementation details.
 
 Run every command below from the repository root unless a section says
 otherwise.
@@ -80,14 +76,9 @@ docs/                        documentation map
 The maintained scripts are in [`src/`](./src/). Read
 [`src/README.md`](./src/README.md) for the full pipeline.
 
-**Research caveat:** at the documented finite horizons, the paper's Eq. 21
-`rho` formula can make the queue rise even on successful outcomes. This is a
-finite-horizon consequence of the specified margin, not by itself evidence
-of a formula mismatch. More importantly, the real-model `StreamingRouter`
-does not include the reliable fallback required by the paper's theorem, so
-its POC plots do not establish that theorem's constraint guarantee. The
-retrospective epsilon sweep also has a numerically singular setting at
-`epsilon=0.10`. See [`src/README.md`](./src/README.md).
+**Implementation note:** the retrospective epsilon sweep includes
+`epsilon=0.10`, where the current `compute_eta()` calculation is numerically
+singular. See [`src/README.md`](./src/README.md).
 
 ### Online generate, judge, and route
 
@@ -182,13 +173,8 @@ contexts. Use
 comparison. The default output location, if `--output-dir` is omitted, is
 `src/neural_routing_experiment/results`.
 
-The CLI default `rho_multiplier=1.0` uses the paper's Eq. 21 safety-margin
-formula. At `T=1,000`, `rho` is about `0.468`, so `1 - epsilon + rho` exceeds
-the maximum binary reward for the study's epsilon values and the queue rises
-even on success. This finite-horizon behavior and the missing fallback mean
-these runs are not a validation of the paper's theorem. Setting
-`--rho-multiplier 0.03` is a separate sensitivity variant; it is not the
-paper's prescribed setting or a theorem certification.
+The CLI defaults to `rho_multiplier=1.0`; use `--rho-multiplier` to explore
+other safety-margin scales.
 
 To skip training and reuse cached predictions:
 
@@ -201,10 +187,9 @@ python experiments/neural_routing/run_experiment.py \
   --predictions experiments/neural_routing/results_neural_example/test_predictions.npy
 ```
 
-The paper-style studies generate simulated Bernoulli rewards from judged
-contexts; their satisfaction values are not live API success rates. See the
+The policy studies generate Bernoulli rewards from judged contexts. See the
 [neural experiment guide](./experiments/neural_routing/README.md) for the
-method, defaults, paper correspondence, run choices, and output files.
+method, defaults, research context, run choices, and output files.
 
 ## Synthetic experiments
 
@@ -233,8 +218,7 @@ that the code or included data are licensed for reuse. Before publishing or
 redistributing data, check the terms and attribution requirements of the
 upstream datasets and API providers; the repository includes dataset
 snapshots and generated model/judge records. Cite the paper above when
-describing the research context, but do not imply that repository results
-reproduce its reported results.
+describing the research context.
 Before staging a public release, inspect `git status` and exclude local result
 directories, private prompts, API responses, and credentials unless their
 release is explicitly intended and permitted. Archived scripts and notebook

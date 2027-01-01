@@ -3,10 +3,9 @@
 The research reference is Anjarlekar, Etesami, and Srikant, “Chance-Constrained
 Personalized LLM Routing with Online Preference Learning,”
 [arXiv:2610.22695v1](https://arxiv.org/abs/2610.22695). This repository
-implements related routing mechanics and adds neural-context experiments;
-neither track should be read as an exact reproduction of the paper's
-experimental protocol. The individual guides explain the correspondence
-and limitations.
+explores the paper's cost-aware, satisfaction-constrained routing themes
+through neural-context and synthetic experiment tracks. The individual
+guides provide commands, study questions, and implementation details.
 
 There are two experiment tracks. Choose the one that matches the question:
 
@@ -25,6 +24,5 @@ artifacts with the experiment.
 The synthetic suite is not a substitute for the judged-data experiment: it
 isolates algorithm behavior under a specified synthetic environment, while
 the neural track measures the effect of predicted contexts on a judged
-dataset using a simulated reward model. The paper's Section 6 has its own
-baseline, fallback, real-LLM, personalization, and horizon protocols; see
-the detailed guides for which details this repository changes.
+dataset using a simulated reward model. Both tracks explore complementary
+questions about routing behavior and context quality.

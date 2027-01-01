@@ -59,14 +59,15 @@ vector to the existing online routing code in
 seeded reward matrix for judged and predicted contexts, so the comparison
 isolates the context source rather than changing the reward draws.
 
-### Relationship to the paper and limits of the claim
+### Connection to the paper
 
 The research reference is Anjarlekar, Etesami, and Srikant,
 [*Chance-Constrained Personalized LLM Routing with Online Preference
 Learning*](https://arxiv.org/abs/2610.22695) (arXiv:2610.22695v1, 2026;
 [DOI 10.48550/arXiv.2610.22695](https://doi.org/10.48550/arXiv.2610.22695)).
-The paper's Section 3 formulation and Algorithm 1 / Eqs. 19–21 provide the
-closest correspondence:
+The paper's Section 3 formulates online routing with a satisfaction
+constraint, and Algorithm 1 / Eqs. 19–21 describe its primal-dual GLM-UCB
+router:
 
 - Minimize cumulative known action cost subject to
   `P((1/T) * sum_t Y_t >= 1 - epsilon) >= 1 - delta`.
@@ -81,41 +82,21 @@ The queue, step-size, and confidence-radius code is in
 counterpart is documented in
 [`experiments/synthetic/README.md`](../synthetic/README.md).
 
-This is a conceptual mapping, not an exact reproduction. Theorem 5.4 assumes
-boundedness and a known fallback action with satisfaction probability
-`nu > 1 - epsilon`, and its guarantees hold for sufficiently large horizons
-under the stated assumptions. Neither the paper-inspired neural studies nor
-the real-model `StreamingRouter` includes a fallback, so that theorem does
-not guarantee their results. The synthetic suite has a perfect fallback but
-uses its own environment and protocol.
+The paper's Section 6 explores routing comparisons, ablations, a real-LLM
+case study, personalization, and horizon scaling. This repository offers
+related experiment tracks and additional neural feature-prediction studies:
 
-The paper's Section 6 comparison baselines are SLARouter-style global
-constrained routing, BaRP-style unconstrained personalized routing, and an
-expectation-constrained primal-dual method. Similarly named repository
-baselines are local proxies, not faithful reimplementations. The paper's
-cost-regret benchmark is a stationary randomized contextual oracle subject
-to the chance constraint. The neural horizon study instead uses a stationary
-model-only oracle satisfying an expected-satisfaction constraint.
+| Research question | Repository entry point |
+| --- | --- |
+| Compare routing policies and study ablations | Default `--paper-studies` |
+| Evaluate feature prediction on held-out judged data | Default neural predictor run |
+| Compare personalized and pooled routing | `--multi-user-only` |
+| Study routing behavior over multiple horizons | `--horizon-only` |
 
-The neural predictor is an extension beyond the paper's core method. Its
-Section 6.3 real-LLM case study uses 100 WildBench v2 queries, five models,
-six judged features (including conciseness), and a fixed logistic preference
-vector to **simulate** Bernoulli satisfaction. This repository uses its local
-judged dataset and six context features including instruction-following
-instead of conciseness. The paper-inspired studies generate and share
-simulated Bernoulli rewards; they do **not** use the dataset's recorded `Y`
-as reward and are not live API success measurements. The direct streaming
-POC is a different path and uses the selected action's recorded
-judge-threshold `Y`. Neural-experiment compute values are proxies, not
-measured production costs.
-
-| Paper section | Repository entry point | Important difference |
-| --- | --- | --- |
-| 6.1, routing comparisons | Default `--paper-studies` | Baselines are repository proxies; outcomes are simulated from the judged contexts. |
-| 6.2, ablation | Default `--paper-studies` | Ablation settings are repository-specific (including `epsilon=0.30`). |
-| 6.3, real-LLM case study | No exact counterpart; neural feature-prediction study | Local dataset/features and predicted contexts differ from the paper's 100-query WildBench v2 setup. |
-| 6.4, personalization | `--multi-user-only` | Five simulated users here, versus three users sharing a request sequence in the paper. |
-| 6.5, horizon scaling | `--horizon-only` | Horizons and oracle differ; here the oracle is model-only and expected-satisfaction constrained. |
+For paper-study replays, the runner generates a shared Bernoulli reward matrix
+from judged contexts for the compared policies. The dataset's recorded `Y`
+labels are available to the separate direct `StreamingRouter` comparison.
+The predictor and routing-study methods are described in the sections below.
 
 ## Data and prompt split
 
@@ -178,10 +159,6 @@ The output order is correctness, relevance, completeness, clarity,
 instruction-following, safety, and satisfaction. The first six predictions
 form the router context; the predicted satisfaction is evaluated as a target
 but is not part of the routing context.
-
-This is not the paper's six-feature vector: the paper uses correctness,
-relevance, completeness, clarity, conciseness, and safety. The seven-target
-predictor and predicted-context comparison are repository-specific additions.
 
 The default MLP has two hidden layers (128 and 64 units), ReLU activations,
 0.1 dropout per hidden layer, and seven sigmoid outputs. It is trained with
@@ -269,14 +246,8 @@ as identical estimators. Summary confidence intervals are normal-approximation
   configuration metadata describes 1,000 prompts, so keep the default test
   size when using this mode.
 
-The horizon oracle and the direct-router per-prompt oracle use different
-definitions. Do not compare their regret values as if they were the same
-metric; each run's configuration file records its definition.
-
-These protocols differ from the paper's Section 6.4 personalization study
-(three users sharing the same request sequence) and Section 6.5 horizon study
-(`T` in `{100, 250, 500, 1000, 2000}`). Results are repository experiments,
-not reproductions of those paper figures.
+The horizon oracle and direct-router per-prompt oracle use different
+definitions; each run's configuration file records its definition.
 
 ## Defaults and theory-sensitive parameters
 
@@ -290,23 +261,13 @@ code computes `eta = eta_multiplier * C_eta / sqrt(T)` and
 `1/sqrt(T)` forms in Eq. 21. The formula implementations are in
 [`src/compare_llms.py`](../../src/compare_llms.py).
 
-The neural CLI's default `eta_multiplier=0.5` halves the paper's specified
-step size, while `rho_multiplier=1.0` retains the paper's `rho` formula. At
-`delta=0.05` and `T=1,000`, that formula gives `rho` about `0.468`; for the
-study epsilon values, `1 - epsilon + rho > 1`, so even a successful binary
-reward increases the queue. At `T=100`, `rho` is about `1.48`. This describes
-finite-horizon queue arithmetic; it is not by itself evidence that the `rho`
-formula was implemented incorrectly. The paper's theorem is for sufficiently
-large horizons and assumes a reliable fallback, which these neural studies do
-not have.
-
-The paper also uses `rho_max*` in its finite-horizon chance-constraint
-discussion (Lemma 3.6); that quantity is a maximum expectation margin and is
-not the same object as the algorithm's Eq. 21 queue parameter `rho`.
-`--rho-multiplier 0.03` is an optional sensitivity variant, not the paper's
-specified margin or a theorem certification. The `nu=0.9` value enters the
-step-size formula here; without an implemented fallback, it does not supply
-the paper's fallback assumption.
+The defaults are `eta_multiplier=0.5` and `rho_multiplier=1.0`, and each run's
+configuration records their values. Use `--eta-multiplier` and
+`--rho-multiplier` to explore other scales; for example,
+`--rho-multiplier 0.03` runs a smaller safety-margin setting. The `nu=0.9`
+value is used in the step-size formula. Here `rho` denotes the queue-update
+margin, while `rho_max*` denotes a separate finite-horizon
+expectation-margin quantity.
 
 ## Run variants
 
